@@ -1,0 +1,74 @@
+# Every key here is read by train.py. If you add one, wire it up or drop it.
+
+defaults:
+  - override hydra/job_logging: stdout  # no train.log; python logging goes to stdout
+
+hydra:
+  output_subdir: null    # no .hydra/ logs
+  run: {dir: .}          # no outputs/<date>/<time>/
+
+data:
+  name: dummy            # a module in src/datasets/; its default_HPs() holds the default params
+  params: {}             # override any default_HPs() key, e.g. +data.params.n_samples=500
+
+experiment:
+  name: test             # name for logs; logs land in <paths.logdir>/<name>/fold_N
+  epochs: 60             # total number of training epochs
+  batch_size: 8          # number of samples per step, PER RANK
+  cv_folds: 10           # number of cross-validation folds
+  target_folds: null     # which folds THIS job runs, e.g. [0,1]; null = all of them
+  valid_ratio: 0.2       # of the training part of each fold
+
+  cv_seed: 42            # seed for fold assignment, i.e. which samples are the test set
+  train_val_seed: 42     # seed for train/valid slice inside a fold
+  sampler_seed: 42       # seed for data order within an epoch
+  
+  selection: [loss, auc]   # valid metrics (loss, accuracy, auc, auc_weighted) that each pick a best
+                           # epoch; the first one's model is tested, the rest only save weights
+  test_every_epoch: False  # also test after every epoch: gives test_* in _epoch_.csv and all test scores per selection
+  paths:
+    logdir: ./logs       # path to the directory where logs will be stored
+    init_weights: null   # checkpoint to initialise the model from (not a run resume)
+
+  resume: False          # skip finished folds, continue an interrupted one from its last epoch
+  save_state: True       # per-epoch state.last.pth, for mid-fold resume
+  cudnn_benchmark: True  # autotune conv kernels; volumes are fixed-size
+  bf16: True             # bf16 autocast; weights and optimizer stay fp32
+  channels_last: True    # channels_last_3d memory layout for the convs
+  compile: True          # torch.compile: slower start, faster steps
+
+model:
+  name: resnet3d         # a module in src/models/; its default_HPs() holds the defaults
+  init_seed: 42          # identical model init across folds and ranks (null = random)
+  params: {}             # override any default_HPs() key, e.g. +model.params.dropout=0.2
+
+optimizer:
+  base_lr: 0.008
+  scale_lr: True         # max_lr = base_lr * sqrt(world_size), Adam's scaling rule
+
+loader:
+  train:
+    num_workers: 12
+    prefetch_factor: 4
+    persistent_workers: True
+    prefetches: 2        # BatchPrefetchLoaderWrapper depth; 0 disables it (needed on CPU)
+  eval:
+    num_workers: 12
+    prefetch_factor: 4
+    persistent_workers: True
+    prefetches: 2
+
+wandb:                   # needs `pip install wandb`; one run per fold
+  project: null          # wandb project; null keeps wandb off entirely
+  entity: null           # team or user; null = your wandb default
+  name: null             # run name; null = experiment.name, matching the log folder
+
+runtime:                 # filled in by train.py at startup; not for hand editing
+  fold_idx: null
+  world_size: null
+  n_channels: null       # read off the dataset; the model's in_channels defaults to it
+  n_classes: null        # distinct labels in the dataset; the model's n_classes defaults to it
+  max_lr: null           # base_lr after scale_lr
+  resume_runner: null    # checkpoint an interrupted fold is continuing from
+
+stream_log: True         # tee each fold's stdout into fold_<i>/more/run.log
