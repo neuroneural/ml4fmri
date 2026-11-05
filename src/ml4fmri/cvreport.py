@@ -379,7 +379,7 @@ def cvbench(
 
 
 def _write_meta(meta, out_dir):
-    """cvbench_meta.json, when there is a results directory."""
+    """Write cvbench_meta.json, when there is a results directory."""
     if out_dir is not None:
         with open(os.path.join(out_dir, "cvbench_meta.json"), "w") as f:
             json.dump(meta, f, indent=2, default=str)

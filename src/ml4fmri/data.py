@@ -15,7 +15,7 @@ def zscore(x, axis=1, eps=1e-8):
 
 
 def corrcoef(x, eps=1e-8):
-    """Pearson correlation between features over time: [B, T, D] -> [B, D, D]."""
+    """Compute Pearson correlations between features over time: [B, T, D] -> [B, D, D]."""
     z = zscore(x, axis=1, eps=eps)
     c = np.einsum("btd,bte->bde", z, z) / z.shape[1]
 
@@ -26,7 +26,7 @@ def corrcoef(x, eps=1e-8):
 
 
 def make_inputs(data, names):
-    """Model inputs by name (a model's INPUTS), as {name: array}."""
+    """Build model inputs by name (a model's INPUTS), as {name: array}."""
     builders = {"timeseries": zscore, "fnc": corrcoef}
     unknown = [name for name in names if name not in builders]
     if unknown:
@@ -35,7 +35,7 @@ def make_inputs(data, names):
 
 
 def make_loader(fields, batch_size=64, shuffle=False):
-    """DataLoader of named batches, {name: tensor}, from same-length arrays."""
+    """Build a DataLoader of named batches, {name: tensor}, from same-length arrays."""
     tensors = {}
     for name, x in fields.items():
         x = torch.as_tensor(np.asarray(x))

@@ -143,7 +143,7 @@ class MILC(nn.Module):
         return logits
 
     def criterion(self, logits, label):
-        """Cross-entropy plus L1 on the LSTM and attention weights (biases excluded)."""
+        """Compute cross-entropy plus L1 on the LSTM and attention weights (biases excluded)."""
         reg = sum(
             p.abs().sum()
             for module in (self.lstm, self.attn)

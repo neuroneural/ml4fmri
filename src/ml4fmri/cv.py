@@ -16,6 +16,7 @@ from functools import partial
 import numpy as np
 import pandas as pd
 import torch
+from accelerate.utils import set_seed
 from scipy.special import softmax
 from sklearn.metrics import log_loss
 from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
@@ -23,18 +24,16 @@ from torch.nn.functional import cross_entropy
 from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, OneCycleLR, SequentialLR
 
 from .data import make_loader
-from .metrics import classification, compute_metrics, confusion_counts
+from .metrics import Metric, classification, compute_metrics, confusion_counts
 from .models import LR, MODELS
-from .trainer import Metric, Trainer
-from .utils import _seed_everything
+from .trainer import Trainer
 
 TRAINER_DEFAULTS = {"epochs": 200, "patience": 30, "batch_size": 64}
-OPTIMIZER_KEYS = ("lr", "weight_decay", "eps", "betas")
 
 
 def make_splits(labels, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42, indices=None):
     """
-    Stratified folds over `indices` (default: all samples), each a dict of dataset positions:
+    Split `indices` (default: all samples) into stratified folds, each a dict of dataset positions:
     "test", and "train"/"valid" carved from the rest of the fold.
     """
     labels = np.asarray(labels)
@@ -53,7 +52,7 @@ def make_splits(labels, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42, indi
 # ===== LR schedules, stepped every batch =====
 
 def onecycle(optimizer, total_steps, pct_start=0.3, div_factor=25.0, final_div_factor=1e4):
-    """torch's OneCycleLR, peaking at the optimizer's lr."""
+    """Build torch's OneCycleLR, peaking at the optimizer's lr."""
     max_lr = [group["lr"] for group in optimizer.param_groups]
     return OneCycleLR(
         optimizer, max_lr, total_steps=total_steps, pct_start=pct_start,
@@ -62,7 +61,7 @@ def onecycle(optimizer, total_steps, pct_start=0.3, div_factor=25.0, final_div_f
 
 
 def cosine(optimizer, total_steps, warmup=0.0, min_factor=0.0):
-    """Linear warmup over a `warmup` fraction of steps, then cosine decay to lr * min_factor."""
+    """Build a warmup over a `warmup` fraction of steps, then cosine decay to lr * min_factor."""
     warm = int(warmup * total_steps)
     eta_min = optimizer.param_groups[0]["lr"] * min_factor
     decay = CosineAnnealingLR(optimizer, T_max=max(total_steps - warm, 1), eta_min=eta_min)
@@ -77,39 +76,57 @@ SCHEDULERS = {"onecycle": onecycle, "cosine": cosine}
 
 def resolve(model_cls, params=None):
     """
-    Route flat params, e.g. {"hidden_size": 128, "lr": 1e-3, "scheduler": "onecycle",
-    "pct_start": 0.2, "epochs": 100}:
+    Route flat params to the trainer, optimizer, scheduler and model, e.g. {"hidden_size": 128,
+    "lr": 1e-3, "scheduler": "onecycle", "pct_start": 0.2, "epochs": 100}:
         - trainer: epochs, patience, batch_size (defaults in TRAINER_DEFAULTS)
-        - Adam: lr, weight_decay, eps, betas, over the model's OPTIMIZER
+        - optimizer: Adam's arguments (lr, weight_decay, ...), over the model's OPTIMIZER
         - scheduler: a SCHEDULERS name ("none" for none), plus its function's arguments
-        - the model: everything else, checked against its __init__
+        - model: everything else, checked against its __init__
+    A prefix sets the place explicitly, e.g. "model.dropout" or "optimizer.lr"; a flat name
+    that fits two places raises.
     """
     params = dict(params or {})
-    settings = {key: params.pop(key, default) for key, default in TRAINER_DEFAULTS.items()}
-    settings["optimizer"] = {**getattr(model_cls, "OPTIMIZER", {}), **_take(params, OPTIMIZER_KEYS)}
-
-    # pick the scheduler by name, with its arguments from params
     name = params.pop("scheduler", None)
-    settings["scheduler"], settings["scheduler_fn"] = None, None
-    if name not in (None, "none"):
-        function = SCHEDULERS[name]
-        kwargs = _take(params, list(inspect.signature(function).parameters)[2:])
-        settings["scheduler"] = {"name": name, **kwargs}
-        settings["scheduler_fn"] = partial(function, **kwargs)
+    function = SCHEDULERS[name] if name not in (None, "none") else None
 
-    # pass the rest to the model, rejecting unknown names
-    accepted = inspect.signature(model_cls.__init__).parameters
-    open_ended = any(p.kind is p.VAR_KEYWORD for p in accepted.values())
-    unknown = sorted(key for key in params if key not in accepted and not open_ended)
-    if unknown:
-        raise ValueError(f"{model_cls.__name__} takes no params {unknown}")
-    settings["model"] = params
+    # list the names each place takes; the model's come from its __init__
+    model_args = inspect.signature(model_cls.__init__).parameters
+    open_ended = any(p.kind is p.VAR_KEYWORD for p in model_args.values())
+    named = {k for k, p in model_args.items() if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)}
+    places = {
+        "trainer": set(TRAINER_DEFAULTS),
+        "optimizer": set(inspect.signature(torch.optim.Adam).parameters) - {"params"},
+        "scheduler": set(list(inspect.signature(function).parameters)[2:]) if function else set(),
+        "model": named - {"self", "input_size", "output_size"},
+    }
+
+    # route each param by its prefix, or to the one place its flat name fits (default: model)
+    routed = {place: {} for place in places}
+    for key, value in params.items():
+        place, _, arg = key.rpartition(".")
+        if not place:
+            fits = [p for p, names in places.items() if arg in names]
+            if len(fits) > 1:
+                raise ValueError(f"{arg!r} fits {fits}; prefix it, e.g. '{fits[0]}.{arg}'")
+            place = fits[0] if fits else "model"
+        if place not in places:
+            raise ValueError(f"unknown prefix in {key!r}; use one of {list(places)}")
+        routed[place][arg] = value
+
+    # reject names a place doesn't take; a model with **kwargs takes any
+    for place, args in routed.items():
+        unknown = sorted(set(args) - places[place])
+        if unknown and not (place == "model" and open_ended):
+            who = model_cls.__name__ if place == "model" else place
+            raise ValueError(f"{who} takes no params {unknown}")
+
+    trainer = routed["trainer"]
+    settings = {key: trainer.get(key, default) for key, default in TRAINER_DEFAULTS.items()}
+    settings["optimizer"] = {**getattr(model_cls, "OPTIMIZER", {}), **routed["optimizer"]}
+    settings["scheduler"] = {"name": name, **routed["scheduler"]} if function else None
+    settings["scheduler_fn"] = partial(function, **routed["scheduler"]) if function else None
+    settings["model"] = routed["model"]
     return settings
-
-
-def _take(params, keys):
-    """Pop the present `keys` out of params into a new dict."""
-    return {key: params.pop(key) for key in list(keys) if key in params}
 
 
 def fit_fold(
@@ -140,7 +157,7 @@ def fit_fold(
     labels = np.asarray(labels)
     n_classes = n_classes or int(labels.max()) + 1
     started = time.time()
-    _seed_everything(seed)
+    set_seed(seed)
     if issubclass(model_cls, LR):
         return _fit_lr(
             model_cls, settings, inputs["fnc"], labels, split, n_classes, selection, test, started
@@ -156,11 +173,10 @@ def fit_fold(
     tmp = tempfile.mkdtemp(prefix="ml4fmri_") if logdir is None else None
     logdir = logdir or tmp
     net = model_cls(next(iter(inputs.values())).shape[-1], n_classes, **settings["model"])
-    criterion = getattr(net, "criterion", None)
     trainer = Trainer(
         net, loader("train", shuffle=True), loader("valid"),
         optimizer=torch.optim.Adam(net.parameters(), **settings["optimizer"]),
-        loss=Metric(criterion) if criterion else Metric(cross_entropy, ["logits", "label"]),
+        loss=getattr(net, "criterion", None) or Metric(cross_entropy, ["logits", "label"]),
         metrics={"classification": Metric(classification, mode="gather")},
         epochs=settings["epochs"],
         patience=settings["patience"],
@@ -218,7 +234,7 @@ def fit_fold(
 
 
 def _fit_lr(model_cls, settings, fnc, labels, split, n_classes, selection, test, started):
-    """scikit-learn LR on train and valid merged; one history row, test rows per selection."""
+    """Fit LR (scikit-learn) on train and valid merged; return a history row and test rows."""
     fit = np.concatenate([split["train"], split["valid"]])
     lr = model_cls(fnc.shape[-1], n_classes, **settings["model"]).fit(fnc[fit], labels[fit])
 
@@ -250,7 +266,7 @@ def _fit_lr(model_cls, settings, fnc, labels, split, n_classes, selection, test,
 
 
 def _prediction_rows(selection, index, targets, probs):
-    """Test predictions of one selection: index, y_true, y_pred, p_0..p_{C-1}."""
+    """Tabulate one selection's test predictions: index, y_true, y_pred, p_0..p_{C-1}."""
     rows = pd.DataFrame({
         "selection": selection,
         "index": np.asarray(index),

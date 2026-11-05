@@ -43,7 +43,7 @@ FIT_COLUMNS = ["score", "epoch", "epochs_run", "n_params", "minutes"]
 
 
 def load_config(path):
-    """A YAML tuning config, to call tune(data, labels, **load_config(path))."""
+    """Read a YAML tuning config, to call tune(data, labels, **load_config(path))."""
     with open(path) as handle:
         return yaml.safe_load(handle)
 
@@ -199,7 +199,7 @@ def tune(
 
 def _tune_job(job, model, inputs, labels, splits, fixed, select, objective, seed, out_dir,
               trainer_kwargs):
-    """One config on one fold; module-level so worker processes can run it."""
+    """Fit one config on one fold; module-level so worker processes can run it."""
     trial, fold, params = job
     result = fit_fold(
         model, inputs, labels, splits[fold], params={**fixed, **params},
@@ -218,7 +218,7 @@ def _tune_job(job, model, inputs, labels, splits, fixed, select, objective, seed
 
 
 def _budgets(folds, halving):
-    """Folds evaluated by each rung: 1, halving, halving^2, ..., then all."""
+    """List the folds each rung evaluates: 1, halving, halving^2, ..., then all."""
     budgets, budget = [], 1
     while halving and halving > 1 and budget < folds:
         budgets.append(budget)
@@ -227,7 +227,7 @@ def _budgets(folds, halving):
 
 
 def _parse(name, spec):
-    """A param spec, checked: type, range or values, log scale, step, when."""
+    """Check a param spec: type, range or values, log scale, step, when."""
     kind, when = spec.get("type"), spec.get("when", {})
     if kind == "choice":
         return {"type": kind, "values": list(spec["values"]), "when": when}
@@ -243,7 +243,7 @@ def _parse(name, spec):
 
 
 def _active(spec, params):
-    """Whether a param's `when` conditions hold for the params sampled so far."""
+    """Check whether a param's `when` conditions hold for the params sampled so far."""
     return all(
         params.get(key) in (allowed if isinstance(allowed, list) else [allowed])
         for key, allowed in spec["when"].items()
@@ -251,7 +251,7 @@ def _active(spec, params):
 
 
 def _value(spec, u):
-    """A param value from u in [0, 1): uniform over choices, steps, ints, or the (log) range."""
+    """Map u in [0, 1) to a param value: uniform over choices, steps, ints, or the (log) range."""
     if spec["type"] == "choice":
         values = spec["values"]
         return values[min(int(u * len(values)), len(values) - 1)]
@@ -268,7 +268,7 @@ def _value(spec, u):
 
 
 def _sample(space, n, sampler, seed):
-    """n configs from a scrambled Sobol sequence or uniform random draws, without duplicates."""
+    """Sample n distinct configs from a scrambled Sobol sequence or uniform random draws."""
     if sampler == "sobol":
         # draw the next power of 2 of Sobol points (scipy warns on other counts), keep the first n
         m = math.ceil(math.log2(max(n, 2)))
@@ -289,7 +289,7 @@ def _sample(space, n, sampler, seed):
 
 
 def _run_optuna(space, trials, budgets, halving, mode, seed, evaluate, mean_score):
-    """Optuna's TPE, one trial at a time; successive-halving pruning between budgets."""
+    """Run Optuna's TPE, one trial at a time, with successive-halving pruning between budgets."""
     import optuna
 
     pruner = optuna.pruners.NopPruner()
@@ -329,7 +329,7 @@ def _run_optuna(space, trials, budgets, halving, mode, seed, evaluate, mean_scor
 
 
 def _summarize(rows, sign):
-    """One row per trial: params, folds run, mean/sd/se of scores; complete and best first."""
+    """Summarize trials, one row each: params, folds, mean/sd/se of scores; complete, best first."""
     params = [c for c in rows.columns if c not in ["trial", "fold"] + FIT_COLUMNS]
     grouped = rows.groupby("trial")
     table = grouped[params].first()
@@ -351,12 +351,12 @@ def _summarize(rows, sign):
 
 
 def _rank_key(value):
-    """Sort key that puts NaN last."""
+    """Return a sort key that puts NaN last."""
     return (np.isnan(value), value if not np.isnan(value) else 0.0)
 
 
 def _plot(table, space, objective, path):
-    """Mean score against each param, one panel per param; log axes for log-scale params."""
+    """Plot the mean score against each param, one panel each; log axes for log-scale params."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -381,12 +381,12 @@ def _plot(table, space, objective, path):
 
 
 def _clean(value):
-    """Step values without float noise, e.g. 0.3 instead of 0.30000000000000004."""
+    """Round step values to drop float noise, e.g. 0.3 instead of 0.30000000000000004."""
     return round(value, 10) if isinstance(value, float) else value
 
 
 def _plain(value):
-    """numpy scalars to Python ones, for JSON."""
+    """Convert numpy scalars to Python ones, for JSON."""
     return value.item() if hasattr(value, "item") else value
 
 

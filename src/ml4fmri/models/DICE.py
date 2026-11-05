@@ -227,7 +227,7 @@ class DICE(nn.Module):
         return logits
 
     def criterion(self, logits, label):
-        """Cross-entropy plus L1 on the global temporal attention weights (biases excluded)."""
+        """Compute cross-entropy + L1 on the global temporal attention weights (biases excluded)."""
         reg = sum(
             p.abs().sum()
             for module in (self.gta_embed, self.gta_attend)

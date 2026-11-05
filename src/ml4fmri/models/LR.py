@@ -32,7 +32,7 @@ class LR:
     INPUTS = ("fnc",)
 
     def __init__(self, input_size: int, output_size: int, **kwargs):
-        """kwargs go to sklearn's LogisticRegression (max_iter defaults to 1000 here)."""
+        """Pass kwargs to sklearn's LogisticRegression (max_iter defaults to 1000 here)."""
         self.model = LogisticRegression(**{"max_iter": 1000, **kwargs})
         self.tril = np.tril_indices(input_size, k=-1)
 

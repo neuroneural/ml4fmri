@@ -201,7 +201,7 @@ class Glacier(nn.Module):
         return logits
 
     def criterion(self, logits, label):
-        """Cross-entropy plus L1 on the GTA weights (biases excluded)."""
+        """Compute cross-entropy plus L1 on the GTA weights (biases excluded)."""
         reg = sum(
             p.abs().sum()
             for module in (self.gta_embed, self.gta_attend)

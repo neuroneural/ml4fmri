@@ -133,7 +133,7 @@ class BolT(nn.Module):
         return logits, cls
 
     def criterion(self, logits, cls, label):
-        """Cross-entropy plus the consistency loss of CLS tokens across windows."""
+        """Compute cross-entropy plus the consistency loss of CLS tokens across windows."""
         cls_loss = torch.mean(torch.square(cls - cls.mean(dim=1, keepdims=True)))
         return cross_entropy(logits, label) + cls_loss * self.lambda_cons
 

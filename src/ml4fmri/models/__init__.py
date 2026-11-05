@@ -30,7 +30,7 @@ MODELS = {
 
 
 def cite(*models):
-    """BibTeX of the given models (names or classes; all bundled ones by default), deduplicated."""
+    """Return the BibTeX of the given models (names or classes; all bundled ones by default), deduplicated."""
     entries = {}
     for model in models or MODELS:
         model = MODELS[model] if isinstance(model, str) else model
