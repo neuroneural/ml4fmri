@@ -1,5 +1,5 @@
 """
-Cross-validation benchmarking runner and report object for ml4fmri models.
+Cross-validation benchmark of ml4fmri models, and the report object for its results.
 
 Use example:
 ```python
@@ -9,62 +9,56 @@ report = cvbench(data, labels, models=["meanMLP", "LSTM"], n_folds=8,
 report.plot_scores()
 report.plot_training_curves()
 report.plot_confusion()
-df_test = report.get_test_dataframe()
-df_train = report.get_train_dataframe()
-df_pred = report.get_predictions_dataframe()   # raw test-fold probabilities
+df_test = report.get_test_dataframe()          # model,fold,selection: best epoch's scores
+df_pred = report.get_predictions_dataframe()   # test-fold probabilities
 ```
 
-Results are written to disk as the run proceeds, so an interrupted run still leaves
-usable partial results behind. Layout of a results directory:
+Results are written as the run proceeds, so an interrupted run leaves usable partial
+results behind. Layout of a results directory:
 
 ```
 <save_dir>/
-├── cvbench_meta.json            # version, seeds, run configuration, status
-├── cvbench_train.csv            # model,fold,epoch,... per-epoch training log
-├── cvbench_test.csv             # model,fold,... one row per (model, fold)
-├── cvbench_predictions.csv      # model,fold,sample_id,y_true,y_pred,p_0,...,p_{C-1}
-└── fold_records/
-    ├── sample_order.csv         # pos,sample_id -- decodes indices.json; only with sample_ids=
-    ├── fold_00/
-    │   ├── indices.json         # positional train/val/test indices (model-independent)
-    │   └── checkpoints/         # best-validation weights per model
-    │       ├── meanMLP.pt
-    │       └── LR.joblib
-    └── fold_01/ ...
+├── cvbench_meta.json            # version, seeds, settings, status
+├── cvbench_train.csv            # model,fold,epoch,...: every epoch of every fit
+├── cvbench_test.csv             # model,fold,selection,...: best epoch's valid and test scores
+├── cvbench_predictions.csv      # model,fold,selection,sample_id,y_true,y_pred,p_0,...,p_{C-1}
+├── references.bib               # BibTeX of the models run
+├── fold_records/
+│   ├── sample_order.csv         # pos,sample_id: decodes indices.json; only with sample_ids=
+│   └── fold_00/indices.json     # positional train/valid/test indices
+└── runs/<model>/fold_00/        # the Trainer's logs: config.json, epochs.csv, checkpoints/...
 ```
 
 Notes
 -----
-- Assumes time-series data shaped (B, T, D) and integer labels shaped (B,).
-- Infers `input_size=D` and `output_size=n_classes`.
-- Test-fold predictions are logged in the order of the test split, which relies on
-  `prepare_dataloader(..., shuffle=False)` preserving sample order. cvbench asserts
-  this holds; custom models that reorder or drop samples may fail loudly.
+- Data are time series (B, T, D) with integer labels (B,); models get input_size=D,
+  output_size=n_classes, and their inputs from ml4fmri.data.make_inputs.
+- devices=[0, 1, ...] runs (model, fold) fits in parallel, one worker process per GPU;
+  custom models must then be importable (not defined in a notebook or __main__).
+  Under torchrun keep devices=None: each fit then runs DDP across the launched processes.
 """
 
+import builtins
 import json
-import time
-import numpy as np
-import pandas as pd
-
-import matplotlib.pyplot as plt
-from matplotlib.ticker import MaxNLocator
-from matplotlib.lines import Line2D
-
-from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
-
-from .utils import _seed_everything, _save_checkpoint
-
-import torch
-
+import logging
+import os
+import warnings
 from collections import OrderedDict
 from datetime import datetime
 from importlib.metadata import version
-import builtins
-import warnings
-import logging
-import inspect
-import os
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import torch
+from accelerate import PartialState
+from matplotlib.lines import Line2D
+from matplotlib.ticker import MaxNLocator
+
+from .cv import fit_fold, make_splits, run_jobs
+from .data import make_inputs
+from .models import MODELS as REGISTRY, cite
+
 logging.basicConfig(
     format="%(name)s %(levelname)s: %(message)s",
     level=logging.INFO,
@@ -116,25 +110,8 @@ FNC_MODELS = [
     'FBNetGen',
 ]
 
-def _discover_models():
-    """
-    Find model classes under ml4fmri.models.
-    Finds classes that have `prepare_dataloader` and `train_model` methods.
-    """
-    import ml4fmri.models as mdl
 
-    found = {}
-    for name, obj in inspect.getmembers(mdl, inspect.isclass):
-        if hasattr(obj, "prepare_dataloader") and hasattr(obj, "train_model"):
-            found[name] = obj
-    return found
-
-
-# -----------------------------
-# Saving helpers
-# -----------------------------
-
-def _order_columns(df, first=("model", "fold")):
+def _order_columns(df, first=("model", "fold", "selection")):
     """Move identifier columns to the front, preserving the order of the rest."""
     lead = [c for c in first if c in df.columns]
     rest = [c for c in df.columns if c not in lead]
@@ -144,48 +121,49 @@ def _order_columns(df, first=("model", "fold")):
 def cvbench(
     data,
     labels,
-    models: str | list[str] = None,
-    custom_models: type | list[type] = None,
+    models=None,
+    custom_models=None,
+    params=None,
     n_folds: int = 10,
     val_ratio: float = 0.2,
     cv_seed: int = 42,
     val_seed: int = 42,
     init_seed: int = 42,
-    epochs: int = 200,
-    lr: float = None,
-    device: str = None,
-    patience: int = 30,
+    selection=(("valid_loss", "min"),),
+    devices=None,
     sample_ids=None,
     save_dir=None,
     save_checkpoints: bool = True,
+    **trainer_kwargs,
 ):
     """
-    Run cross-validation across multiple models and return a Report.
+    Run cross-validation across models and return a Report.
 
     Parameters
     ----------
     data : array (B, T, D)
     labels : array (B,)
-    models : "lite" | "all" | "ts" | "fnc" | "model_name" (e.g., "meanMLP") | list of model names (e.g., ["meanMLP", "meanLSTM"]). Default: "lite" if using CPU, "all" if GPU or Apple MPS is available.
-    custom_models: model class (or a list of them) with API compatible with ml4fmri, will be used along the vanilla models, or override them (if named the same). Check Colab tutorial for examples.
-    n_folds : number of CV folds.
-    val_ratio : fraction of the training fold to reserve for validation.
-    cv_seed : seed for the outer (train+val)/test fold assignment.
-    val_seed : seed for the inner train/val split within each fold.
-    init_seed : seed for model initialisation; dropout and batch order follow from it.
-        Each fold uses `init_seed + fold_idx`, so folds are independent draws.
-    epochs : maximum number of epochs to train each model.
-    lr : learning rate for the optimizer (if None, uses model's default).
-    device : device to run the training on (if None, uses cuda -> apple mps -> cpu).
-    patience : early stopping patience for training.
-    sample_ids : optional unique identifiers (ints or strings), length B, logged with
-        the predictions. Defaults to `np.arange(B)`. Real subject IDs keep results
-        joinable across runs.
-    save_dir : results directory. Defaults to a timestamped `./cvbench_<timestamp>/`;
-        pass `False` to keep results in memory only.
-    save_checkpoints : store best-validation weights under `fold_records/fold_XX/checkpoints/`.
+    models : "lite" | "all" | "ts" | "fnc" | a model name | list of names. Default: "lite"
+        on CPU, "all" when a GPU or Apple MPS is available.
+    custom_models : model class (or list) following the ml4fmri model contract (see
+        ml4fmri.models.meanMLP); run alongside the bundled ones, or replacing same-named ones.
+    params : flat params for every model, or {model name: params}: model hyperparameters,
+        lr, weight_decay, scheduler and its arguments, epochs (200), patience (30),
+        batch_size (64); see ml4fmri.cv.resolve. Model defaults are their papers'.
+    n_folds, val_ratio, cv_seed, val_seed : stratified folds; valid is val_ratio of each
+        fold's training part.
+    init_seed : fold k seeds with init_seed + k (model init, batch order, dropout).
+    selection : valid columns that pick best epochs, each one tested, e.g.
+        [("valid_loss", "min"), ("valid_auc", "max")].
+    devices : GPU ids for parallel (model, fold) fits, one worker process per GPU; None runs
+        the fits one by one in this process.
+    sample_ids : unique ids (B,) logged with the predictions; default: positions.
+    save_dir : results directory; default ./cvbench_<timestamp>/, False keeps results in memory.
+    save_checkpoints : keep each fit's best-weight checkpoints.
+    trainer_kwargs : extra Trainer arguments, e.g. mixed_precision="bf16", compile=True.
     """
     LOGGER = logging.getLogger("cvbench")
+    state = PartialState()  # process info (rank, main or not), across processes under torchrun
 
     # check data
     data = np.asarray(data)
@@ -217,27 +195,15 @@ def cvbench(
     LOGGER.info(f"Unique labels: {np.unique(labels)}, Counts: {np.bincount(labels)}")
     LOGGER.info(f"Assuming that (#Samples = {B}, Time = {T}, #Features = {D})")
 
-    # detect devices: if anything other than CPU is available, test all models; otherwise use only lite models.
-    if device is not None:
-        LOGGER.info(f"Using device: {device}")
-    else:
-        device = "cuda" if torch.cuda.is_available() \
-            else "mps" if torch.backends.mps.is_available() \
-                else "cpu"
-
-        LOGGER.info(f"Using device: {device}")
-
+    # pick default models: all on a GPU or Apple MPS, the lite ones otherwise
     if models is None:
-        if device == "cpu":
-            models = "lite"
-        else:
-            models = "all"
-
+        accelerated = torch.cuda.is_available() or torch.backends.mps.is_available()
+        models = "all" if accelerated else "lite"
 
     # model discovery and selection routine
     chosen_model_dict = {}
 
-    available_model_dict = _discover_models() # scan ml4fmri.models for model classes
+    available_model_dict = dict(REGISTRY)
     if models == 'all' or models == builtins.all: # second option for users who forget to put quotes
         chosen = MODELS
     elif models == 'lite':
@@ -262,9 +228,9 @@ def cvbench(
     # rough check; it doesn't guarantee that the models will work yet, but it's a start for debugging
     for model_class in custom_models_list:
         assert isinstance(model_class, type), f"Custom model '{model_class}' is not a class"
-        assert hasattr(model_class, "prepare_dataloader") and hasattr(model_class, "train_model"), \
-            f"Custom model '{model_class}' must have `prepare_dataloader` and `train_model` methods defined;\
-                 see ml4fmri.models.LR and ml4fmri.models.meanMLP for examples"
+        assert hasattr(model_class, "INPUTS"), \
+            f"Custom model '{model_class}' needs INPUTS naming its inputs, e.g. ('timeseries',); " \
+            "see ml4fmri.models.meanMLP for the model contract"
         if model_class.__name__ in chosen_model_dict:
             LOGGER.warning(
                 f"Custom model '{model_class.__name__}' has the same name as one of the bundled models; it will replace it"
@@ -286,56 +252,39 @@ def cvbench(
         if D*D > 10000:
             LOGGER.warning(f"HIGH DIM FNC: Given input time series with {D} features, the FNC matrices derived for FNC models will have {D*D} elements")
 
-    # Build CV train/val/test data splits
-    skf = StratifiedKFold(n_splits=int(n_folds), shuffle=True, random_state=int(cv_seed))
-    splits = []
-    for fold_idx, (train_full_idx, test_idx) in enumerate(skf.split(data, labels)):
-        sss = StratifiedShuffleSplit(
-            n_splits=1, test_size=val_ratio, random_state=int(val_seed)
-        )
-        tr_pos, val_pos = next(sss.split(data[train_full_idx], labels[train_full_idx]))
-        splits.append({
-            "train": train_full_idx[tr_pos],
-            "val": train_full_idx[val_pos],
-            "test": test_idx,
-        })
 
-    # Prepare the results directory
+    # split samples into folds: train/valid/test positions per fold
+    splits = make_splits(labels, n_folds, val_ratio, cv_seed, val_seed)
+    if devices is not None and state.num_processes > 1:
+        raise ValueError("devices= starts its own workers; run plain python, not torchrun")
+
+    # create the results directory (rank 0 writes)
     started = datetime.now()
     out_dir = None
     if save_dir is not False:
-        # handle the main directory
-        if save_dir is None:
-            save_dir = os.path.join(
-                os.getcwd(), f"cvbench_{started.strftime('%Y%m%d_%H%M%S')}"
-            )
+        stamp = started.strftime("%Y%m%d_%H%M%S")
+        save_dir = save_dir or os.path.join(os.getcwd(), f"cvbench_{stamp}")
         out_dir = os.fspath(save_dir)
+    write = out_dir is not None and state.is_main_process
+    if write:
         os.makedirs(out_dir, exist_ok=True)
         LOGGER.info(f"Saving results to: {out_dir}")
 
-        # handle the directories for folds and save records
+        # save fold records and sample order
         records_dir = os.path.join(out_dir, "fold_records")
-        os.makedirs(records_dir, exist_ok=True)
-
         for fold_idx, split in enumerate(splits):
             fold_dir = os.path.join(records_dir, f"fold_{fold_idx:02d}")
             os.makedirs(fold_dir, exist_ok=True)
             with open(os.path.join(fold_dir, "indices.json"), "w") as f:
-                json.dump(
-                    {k: split[k].tolist() for k in ("train", "val", "test")},
-                    f, indent=2,
-                )
-
+                json.dump({k: v.tolist() for k, v in split.items()}, f, indent=2)
         if sample_ids_provided:
             pd.DataFrame({"pos": np.arange(B), "sample_id": sample_ids}).to_csv(
                 os.path.join(records_dir, "sample_order.csv"), index=False)
 
-        # create CSV for predictions
-        predictions_path = os.path.join(out_dir, "cvbench_predictions.csv")
-        pred_columns = ["model", "fold", "sample_id", "y_true", "y_pred"] + [f"p_{c}" for c in range(C)]
-        pd.DataFrame(columns=pred_columns).to_csv(predictions_path, index=False)
+        with open(os.path.join(out_dir, "references.bib"), "w") as f:
+            f.write(cite(*final_model_dict.values()))
 
-    # Initialize and save meta information about the run
+    # write the run's meta information
     meta = {
         "status": "running",
         "ml4fmri_version": version("ml4fmri"),
@@ -352,122 +301,104 @@ def cvbench(
             "class_counts": {str(k): int(v) for k, v in zip(*np.unique(labels, return_counts=True))},
             "sample_ids_provided": bool(sample_ids_provided),
         },
-        "cv": {
-            "n_folds": int(n_folds),
-            "val_ratio": float(val_ratio),
-        },
-        "seeds": {
-            "cv_seed": int(cv_seed),
-            "val_seed": int(val_seed),
-            "init_seed": int(init_seed),
-        },
+        "cv": {"n_folds": int(n_folds), "val_ratio": float(val_ratio)},
+        "seeds": {"cv_seed": int(cv_seed), "val_seed": int(val_seed), "init_seed": int(init_seed)},
         "training": {
-            "epochs": int(epochs),
-            "lr": lr,
-            "patience": int(patience),
-            "device": str(device),
+            "params": params,
+            "selection": [list(s) for s in selection],
+            "devices": devices,
+            "world_size": state.num_processes,
+            "trainer_kwargs": trainer_kwargs,
         },
         "save_checkpoints": bool(save_checkpoints),
     }
-    if out_dir is not None:
-        with open(os.path.join(out_dir, "cvbench_meta.json"), "w") as f:
-            json.dump(meta, f, indent=2)
+    _write_meta(meta, out_dir if write else None)
 
-    train_logs = []
-    test_logs = []
-    prediction_logs = []
+    # build each input once (timeseries, fnc), shared by the models that use it
+    names = sorted({name for model in final_model_dict.values() for name in model.INPUTS})
+    inputs = make_inputs(data, names)
 
-    for model_name, model_class in final_model_dict.items(): # Model loop
-        LOGGER.info(f"Training model: {model_name}")
+    # run one job per (model, fold): here, or in one worker per GPU
+    jobs = [(name, fold_idx) for name in final_model_dict for fold_idx in range(n_folds)]
+    shared = {
+        "models": dict(final_model_dict),
+        "inputs": inputs,
+        "labels": labels,
+        "splits": splits,
+        "params": params or {},
+        "n_classes": int(C),
+        "init_seed": int(init_seed),
+        "selection": [tuple(s) for s in selection],
+        "out_dir": out_dir,
+        "keep": bool(save_checkpoints),
+        "trainer_kwargs": trainer_kwargs,
+    }
+    results = run_jobs(_run_job, jobs, shared, devices)
 
-        for fold_idx, split in enumerate(splits): # CV loop
+    train_logs, test_logs, prediction_logs = [], [], []
+    for (model_name, fold_idx), result in results:
+        stamp = {"model": model_name, "fold": fold_idx}
 
-            start = time.time()
-            train_idx, val_idx, test_idx = split["train"], split["val"], split["test"]
+        # collect the fit's epochs, test scores per selection and test predictions by sample id
+        train_logs.append(pd.DataFrame(result["history"]).assign(**stamp))
+        test_logs.append(pd.DataFrame(result["tests"]).assign(
+            **stamp, n_params=result["n_params"], minutes=result["minutes"]))
+        predictions = pd.concat(result["predictions"], ignore_index=True).assign(**stamp)
+        predictions.insert(0, "sample_id", sample_ids[predictions.pop("index").to_numpy()])
+        prediction_logs.append(predictions)
 
-            X_train, y_train = data[train_idx], labels[train_idx]
-            X_val, y_val = data[val_idx], labels[val_idx]
-            X_test, y_test = data[test_idx], labels[test_idx]
+        # rewrite the CSVs after every fit, so a crash keeps the finished folds
+        if write:
+            _order_columns(pd.concat(train_logs, ignore_index=True)).to_csv(
+                os.path.join(out_dir, "cvbench_train.csv"), index=False)
+            _order_columns(pd.concat(test_logs, ignore_index=True)).to_csv(
+                os.path.join(out_dir, "cvbench_test.csv"), index=False)
+            _order_columns(pd.concat(prediction_logs, ignore_index=True)).to_csv(
+                os.path.join(out_dir, "cvbench_predictions.csv"), index=False)
 
-            # random seed for dataloader shuffling, model init and things like that
-            _seed_everything(int(init_seed) + fold_idx)
-
-            # Prepare dataloaders via model class helper, handle data transforms inside if needed
-            # (e.g., FNC derivation from time series, or z-scoring)
-            train_loader = model_class.prepare_dataloader(X_train, y_train, shuffle=True)
-            val_loader   = model_class.prepare_dataloader(X_val, y_val, shuffle=False)
-            test_loader  = model_class.prepare_dataloader(X_test, y_test, shuffle=False)
-
-            # Instantiate model
-            model = model_class(input_size=D, output_size=C)
-
-            # Train model and get results: (train_log, test_log, predictions_log),
-            # each a DataFrame with "model" already stamped by the model itself.
-            train_df, test_df, pred_df = model.train_model(
-                train_loader, val_loader, test_loader,
-                epochs=epochs, lr=lr, device=device, patience=patience,
+        if state.is_main_process:
+            first = result["tests"][0]
+            LOGGER.getChild(model_name).info(
+                f"Fold {fold_idx + 1:02d}/{n_folds:02d}: {first['selection']} best at epoch "
+                f"{first['epoch']} | test AUC {first.get('test_auc', float('nan')):.3f} | "
+                f"{result['minutes'] * 60:.1f} s"
             )
 
-            time_elapsed = time.time() - start
-            train_df["fold"] = fold_idx
-            test_df["fold"] = fold_idx
-
-            train_logs.append(train_df)
-            test_logs.append(test_df)
-
-            # handle raw predictions log: check that the order of test samples matches the split, and add fold/sample_id columns
-            assert len(pred_df) == len(test_idx), (
-                f"{model_name}: got {len(pred_df)} test predictions for {len(test_idx)} "
-                "test samples; prepare_dataloader must not add or drop samples"
-            )
-            assert np.array_equal(pred_df["y_true"].to_numpy(), y_test), (
-                f"{model_name}: test labels came back in a different order than the "
-                "test split; prepare_dataloader must not shuffle when shuffle=False"
-            )
-            pred_df["fold"] = fold_idx
-            pred_df["sample_id"] = np.asarray(sample_ids[test_idx])
-            p_cols = [c for c in pred_df.columns if c.startswith("p_")]
-            pred_df = pred_df[["model", "fold", "sample_id", "y_true", "y_pred"] + p_cols]
-            prediction_logs.append(pred_df)
-
-            # Save results to disk
-            if out_dir is not None:
-                if save_checkpoints:
-                    ckpt_dir = os.path.join(
-                        out_dir, "fold_records", f"fold_{fold_idx:02d}", "checkpoints"
-                    )
-                    os.makedirs(ckpt_dir, exist_ok=True)
-                    _save_checkpoint(model, os.path.join(ckpt_dir, model_name))
-
-                _order_columns(pd.concat(train_logs, ignore_index=True)).to_csv(
-                    os.path.join(out_dir, "cvbench_train.csv"), index=False)
-                _order_columns(pd.concat(test_logs, ignore_index=True)).to_csv(
-                    os.path.join(out_dir, "cvbench_test.csv"), index=False)
-                pred_df.to_csv(
-                    predictions_path, mode="a", header=False, index=False)
-
-            fold_logger = LOGGER.getChild(f"{model_name}")
-            # locate the epoch with minimum validation loss and get its train AUC
-            best_idx = train_df['val_loss'].idxmin()
-            train_score = train_df.loc[best_idx, 'train_auc']
-            val_score = train_df.loc[best_idx, 'val_auc']
-            test_score = test_df['test_auc'].iloc[-1]
-            fold_logger.info(f"Fold {(fold_idx+1):02d}/{n_folds:02d}: Train/Val/Test AUC {train_score:.3f}/{val_score:.3f}/{test_score:.3f}: Time elapsed {time_elapsed:.2f} s")
-
-    train_df_all = _order_columns(pd.concat(train_logs, ignore_index=True))
-    test_df_all = _order_columns(pd.concat(test_logs, ignore_index=True))
-    predictions_df_all = pd.concat(prediction_logs, ignore_index=True)
+    # sort rows by (model, fold): parallel workers finish in any order
+    def collect(logs):
+        df = pd.concat(logs, ignore_index=True).sort_values(["model", "fold"], kind="stable")
+        return _order_columns(df.reset_index(drop=True))
 
     finished = datetime.now()
     meta["status"] = "completed"
     meta["finished"] = finished.isoformat(timespec="seconds")
     meta["elapsed_seconds"] = round((finished - started).total_seconds(), 1)
+    _write_meta(meta, out_dir if write else None)
+
+    return Report(collect(train_logs), collect(test_logs), collect(prediction_logs), meta)
+
+
+def _write_meta(meta, out_dir):
+    """cvbench_meta.json, when there is a results directory."""
     if out_dir is not None:
         with open(os.path.join(out_dir, "cvbench_meta.json"), "w") as f:
-            json.dump(meta, f, indent=2)
+            json.dump(meta, f, indent=2, default=str)
 
-    return Report(
-        train_df_all, test_df_all, predictions_df_all, meta,
+
+def _run_job(job, models, inputs, labels, splits, params, n_classes, init_seed, selection,
+             out_dir, keep, trainer_kwargs):
+    """Fit one (model, fold) job; module-level so worker processes can run it."""
+    name, fold_idx = job
+    model = models[name]
+    per_model = bool(params) and all(isinstance(v, dict) for v in params.values())
+    logdir = None
+    if out_dir is not None:
+        logdir = os.path.join(out_dir, "runs", name, f"fold_{fold_idx:02d}")
+    return fit_fold(
+        model, {name: inputs[name] for name in model.INPUTS}, labels, splits[fold_idx],
+        params=params.get(name, {}) if per_model else params,
+        n_classes=n_classes, logdir=logdir, selection=selection, seed=init_seed + fold_idx,
+        keep_checkpoints=keep, **trainer_kwargs,
     )
 
 
@@ -486,6 +417,12 @@ class Report(object):
         self.test_df = pd.DataFrame(test_df).copy()
         self.predictions_df = pd.DataFrame(predictions_df).copy()
         self.meta = dict(meta)
+
+        # plots use the first selection's tests; the dataframes keep them all
+        self._tests = self.test_df
+        if "selection" in self.test_df and len(self.test_df):
+            first = self.test_df["selection"].iloc[0]
+            self._tests = self.test_df[self.test_df["selection"] == first]
 
     def get_train_dataframe(self):
         return self.train_df.copy()
@@ -515,21 +452,21 @@ class Report(object):
         # sum the per-fold cm_true{i}_pred{j} counts already in the test log. Summing
         # is exact, not an average: every sample is tested exactly once across folds.
         cells = {c: tuple(int(v) for v in c.removeprefix("test_cm_true").split("_pred"))
-                 for c in self.test_df.columns if c.startswith("test_cm_true")}
+                 for c in self._tests.columns if c.startswith("test_cm_true")}
         if not cells:
             raise KeyError("No test_cm_true*_pred* columns in this report's test log")
         n_classes = 1 + max(i for i, _ in cells.values())
 
         matrices = {}
-        for model, g in self.test_df.groupby("model"):
+        for model, g in self._tests.groupby("model"):
             cm = np.zeros((n_classes, n_classes), dtype=int)
             for col, (i, j) in cells.items():
                 cm[i, j] = g[col].sum()
             matrices[model] = cm
 
         # best first, matching plot_scores' ordering where a metric is available
-        if "test_auc" in self.test_df.columns:
-            order = (self.test_df.groupby("model")["test_auc"].median()
+        if "test_auc" in self._tests.columns:
+            order = (self._tests.groupby("model")["test_auc"].median()
                      .sort_values(ascending=False).index)
             matrices = {m: matrices[m] for m in order if m in matrices}
 
@@ -579,15 +516,15 @@ class Report(object):
 
     def plot_scores(self, metric="test_auc", show=True, show_outliers=False):
         """Boxplots of a test metric per model across folds (default: 'test_auc')."""
-        if metric not in self.test_df.columns:
-            raise KeyError("Metric '%s' not found in test_df columns: %s" % (metric, list(self.test_df.columns)))
+        if metric not in self._tests.columns:
+            raise KeyError("Metric '%s' not found in test_df columns: %s" % (metric, list(self._tests.columns)))
         order = (
-            self.test_df.groupby("model")[metric]
+            self._tests.groupby("model")[metric]
             .median()
             .sort_values(ascending=False)
             .index.tolist()
         )
-        data = [self.test_df[self.test_df["model"] == m][metric].dropna().values for m in order]
+        data = [self._tests[self._tests["model"] == m][metric].dropna().values for m in order]
         fig, ax = plt.subplots(figsize=(7.5, 4.5))
 
         # draw blue dashed line at y = 0.5 if plotting an AUC metric
@@ -628,19 +565,19 @@ class Report(object):
         Horizontal boxplots of a test metric per model across folds.
         """
 
-        if metric not in self.test_df.columns:
+        if metric not in self._tests.columns:
             raise KeyError("Metric '%s' not found in test_df columns: %s"
-                        % (metric, list(self.test_df.columns)))
+                        % (metric, list(self._tests.columns)))
 
         # Order models by median score (desc) → best first.
         order = (
-            self.test_df.groupby("model")[metric]
+            self._tests.groupby("model")[metric]
             .median()
             .sort_values(ascending=False)
             .index.tolist()
         )
         # Data arrays per model, in that order.
-        data = [self.test_df.loc[self.test_df["model"] == m, metric].dropna().values
+        data = [self._tests.loc[self._tests["model"] == m, metric].dropna().values
                 for m in order]
 
         n = len(order)
@@ -710,8 +647,8 @@ class Report(object):
         models = [m for m in models if m != 'LR'] # LR training logs aren't really logs
 
         plots = [
-            ("loss",  "train_loss", "val_loss"),
-            ("auc",   "train_auc",  "val_auc"),
+            ("loss",  "train_loss", "valid_loss"),
+            ("auc",   "train_auc",  "valid_auc"),
         ]
 
         figs = []

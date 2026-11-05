@@ -2,8 +2,20 @@
 """
 BolT model module.
 
-Sliding window transformer model for fMRI time series analysis. 
+Sliding window transformer model for fMRI time series analysis.
 Fairly good, one of the few models that outperformed meanMLP on large datasets.
+"""
+
+import math
+
+import torch
+from torch import nn
+from torch.nn.functional import cross_entropy
+from torch.nn.init import trunc_normal_
+
+
+BIB = """
+
 
 @article{bolT,
     title = {BolT: Fused window transformers for fMRI time series analysis},
@@ -16,23 +28,7 @@ Fairly good, one of the few models that outperformed meanMLP on large datasets.
     url = {https://www.sciencedirect.com/science/article/pii/S1361841523001019},
     author = {Hasan A. Bedel and Irmak Sivgin and Onat Dalmaz and Salman U.H. Dar and Tolga Çukur},
 }
-
 """
-
-import math
-from types import SimpleNamespace
-
-import torch
-from torch import nn
-from torch.nn.functional import cross_entropy
-from torch.nn.init import trunc_normal_
-
-from .helper_functions import (
-    basic_handle_batch,
-    basic_dataloader,
-    basic_Adam_optimizer,
-    BasicTrainer,
-)
 
 
 class BolT(nn.Module):
@@ -43,78 +39,73 @@ class BolT(nn.Module):
     This version focuses on classification only (analysis/interpretability code removed).
 
     Expected input shape: [batch_size, time_length, input_feature_size].
-    Output: logits [batch_size, n_classes], loss_load = {"logits": logits, "cls": cls}.
+    Output: logits [batch_size, n_classes], cls tokens [batch_size, windows, dim].
     """
 
-    def __init__(self, input_size, output_size):
+    INPUTS = ("timeseries",)
+    OUTPUTS = ("logits", "cls")
+    OPTIMIZER = {"lr": 2e-4}  # the paper also used OneCycleLR (2e-5 to 4e-4)
+
+    def __init__(
+        self,
+        input_size,
+        output_size,
+        num_layers=4,
+        num_heads=36,
+        head_dim=20,
+        window_size=20,
+        shift_coeff=2.0 / 5.0,
+        fringe_coeff=2,
+        focal_rule="expand",
+        mlp_ratio=1.0,
+        attention_bias=True,
+        drop=0.1,
+        attn_drop=0.1,
+        lambda_cons=1.0,
+    ):
         """
         Initialize BolT model.
-        Majority of hyperparameters are defined in the hyperParams variable.
-
         Args:
             input_size (int): Size of the vector at each time step in the input time series.
             output_size (int): Number of classes for classification.
+            The rest are BolT hyperparameters; lambda_cons weighs the CLS consistency loss.
         """
         super().__init__()
-        self.lr = 2e-4 # learning rate used in the paper. Defined like this in every model for reference.
-        self.lambdaCons = 1  # used in loss calculation
-
-        hyperParams = {
-            # oneCycleLR hyperparameters from the original code (not used here but kept for reference)
-            "lr": 2e-4,
-            "minLr": 2e-5,
-            "maxLr": 4e-4,
-            # BolT core
-            "nOfLayers": 4,
-            "dim": input_size,
-            "numHeads": 36,
-            "headDim": 20,
-            "windowSize": 20,
-            "shiftCoeff": 2.0 / 5.0,
-            "fringeCoeff": 2,
-            "focalRule": "expand",
-            "mlpRatio": 1.0,
-            "attentionBias": True,
-            "drop": 0.1,
-            "attnDrop": 0.1,
-            # Loss param
-            "lambdaCons": 1,
-        }
-        hyperParams = SimpleNamespace(**hyperParams)
-        self.hyperParams = hyperParams
+        self.lambda_cons = lambda_cons
+        self.window_size = window_size
 
         dim = input_size
         n_classes = output_size
 
         self.clsToken = nn.Parameter(torch.zeros(1, 1, dim))
 
-        shiftSize = int(hyperParams.windowSize * hyperParams.shiftCoeff)
+        shiftSize = int(window_size * shift_coeff)
         self.shiftSize = shiftSize
 
         # Build the stack of window-attention blocks
         blocks = []
-        for i in range(hyperParams.nOfLayers):
-            if hyperParams.focalRule == "expand":
-                receptiveSize = hyperParams.windowSize + math.ceil(
-                    hyperParams.windowSize * 2 * i * hyperParams.fringeCoeff * (1 - hyperParams.shiftCoeff)
+        for i in range(num_layers):
+            if focal_rule == "expand":
+                receptiveSize = window_size + math.ceil(
+                    window_size * 2 * i * fringe_coeff * (1 - shift_coeff)
                 )
             else:  # "fixed"
-                receptiveSize = hyperParams.windowSize + math.ceil(
-                    hyperParams.windowSize * 2 * 1 * hyperParams.fringeCoeff * (1 - hyperParams.shiftCoeff)
+                receptiveSize = window_size + math.ceil(
+                    window_size * 2 * 1 * fringe_coeff * (1 - shift_coeff)
                 )
 
             blocks.append(
                 BolTransformerBlock(
                     dim=dim,
-                    numHeads=hyperParams.numHeads,
-                    headDim=hyperParams.headDim,
-                    windowSize=hyperParams.windowSize,
+                    numHeads=num_heads,
+                    headDim=head_dim,
+                    windowSize=window_size,
                     receptiveSize=receptiveSize,
                     shiftSize=shiftSize,
-                    mlpRatio=hyperParams.mlpRatio,
-                    attentionBias=hyperParams.attentionBias,
-                    drop=hyperParams.drop,
-                    attnDrop=hyperParams.attnDrop,
+                    mlpRatio=mlp_ratio,
+                    attentionBias=attention_bias,
+                    drop=drop,
+                    attnDrop=attn_drop,
                 )
             )
         self.blocks = nn.ModuleList(blocks)
@@ -131,7 +122,7 @@ class BolT(nn.Module):
     def forward(self, x):
         # x: [B, T, C]
         B, T, _ = x.shape
-        nW = (T - self.hyperParams.windowSize) // self.shiftSize + 1
+        nW = (T - self.window_size) // self.shiftSize + 1
         cls = self.clsToken.expand(B, nW, -1)
 
         for block in self.blocks:
@@ -139,127 +130,16 @@ class BolT(nn.Module):
 
         cls = self.encoder_postNorm(cls)
         logits = self.classifierHead(cls.mean(dim=1))
-        return logits, {"logits": logits, "cls": cls}
+        return logits, cls
 
-    # ==== Helper functions for model training and evaluation ====
-
-    def compute_loss(self, loss_load, targets):
-        """
-        Standard loss computation routine for models.
-
-        Args:
-            loss_load (dict): Forward's second output for the batch.
-            targets (torch.Tensor): True labels for the batch.
-
-        Returns
-        -------
-        loss : Tensor
-            Loss for backpropagation.
-        logs : dict
-            Dictionary containing the loss components for logs.
-        """
-        ce_loss = cross_entropy(loss_load["logits"], targets)
-
-        cls = loss_load["cls"]
-        clsLoss = torch.mean(torch.square(cls - cls.mean(dim=1, keepdims=True)))
-
-        loss = ce_loss + clsLoss * self.lambdaCons
-        loss_log = {
-            "CE_loss": float(ce_loss.detach().cpu().item()),
-            "cls_loss": float(clsLoss.detach().cpu().item()),
-        }
-        return loss, loss_log
-
-    def handle_batch(self, batch):
-        """
-        Standard batch handling routine for models.
-        Returns loss for backprop and a dictionary of classification metrics and losses for logs.
-
-        Args:
-            batch (tuple): A batch containing the time series data and labels.
-
-        Returns
-        -------
-        loss : Tensor
-            Loss for backpropagation.
-        batch_log : dict
-            Dictionary of classification metrics and losses for logs.
-        """
-        loss, batch_log = basic_handle_batch(self, batch)
-        return loss, batch_log
-
-    def get_optimizer(self, lr=None):
-        """
-        Standard optimizer getter routine for models.
-        """
-        if lr is None:
-            lr = self.lr
-        return basic_Adam_optimizer(self, lr)
-
-    @staticmethod
-    def prepare_dataloader(data, labels, batch_size: int = 64, shuffle: bool = True):
-        """
-        Returns torch DataLoader that produces appropriate batches for the model (can pass to `handle_batch`).
-
-        Args:
-            data (array-like): Time series data of shape (B, T, D).
-            labels (array-like): Class labels for the data.
-            batch_size (int, optional): Batch size for the DataLoader. Defaults to 64.
-            shuffle (bool, optional): Whether to shuffle batching in the DataLoader. Defaults to True.
-
-        Returns
-        -------
-            DataLoader
-        """
-        return basic_dataloader(
-            data,
-            labels,
-            type="TS",
-            batch_size=batch_size,
-            shuffle=shuffle,
-        )
-
-    def train_model(
-        self,
-        train_loader,
-        val_loader,
-        test_loader,
-        epochs: int = 200,
-        lr: float = None,
-        device: str = None,
-        patience: int = 30,
-    ):
-        """
-        Standard model training routine.
-
-        Args:
-            train_loader (DataLoader): DataLoader for the training set.
-            val_loader (DataLoader): DataLoader for the validation set.
-            test_loader (DataLoader): DataLoader for the test set.
-            epochs (int, optional): Number of training epochs. Defaults to 200.
-            lr (float, optional): Optimizer learning rate (default: use model's self.lr).
-            device (str, optional): Device: "cuda", "mps", or "cpu" (auto-detect if None).
-            patience (int, optional): Early stopping patience (in epochs). Defaults to 30.
-        Returns
-        -------
-        (train_log, test_log, predictions_log) : tuple of pandas.DataFrame
-            Each with "model" already stamped; cvbench adds "fold" (and, for
-            predictions_log, "sample_id").
-        """
-        trainer = BasicTrainer(
-            model=self,
-            train_loader=train_loader,
-            val_loader=val_loader,
-            test_loader=test_loader,
-            epochs=epochs,
-            lr=lr,
-            device=device,
-            patience=patience,
-        )
-        return trainer.run()
+    def criterion(self, logits, cls, label):
+        """Cross-entropy plus the consistency loss of CLS tokens across windows."""
+        cls_loss = torch.mean(torch.square(cls - cls.mean(dim=1, keepdims=True)))
+        return cross_entropy(logits, label) + cls_loss * self.lambda_cons
 
 
 # ==== BolT submodules and utilities ====
+
 
 def windowBoldSignal(boldSignal, windowLength, stride):
     """

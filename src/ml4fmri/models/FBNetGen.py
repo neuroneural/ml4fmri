@@ -1,8 +1,21 @@
 # pylint: disable=invalid-name, missing-function-docstring, missing-class-docstring, unused-argument, too-few-public-methods, no-member, too-many-arguments, line-too-long, too-many-instance-attributes, too-many-locals
 """
-FBNetGen model module
+FBNetGen model module.
 
 Works simultaneously with time series and FNC data.
+"""
+
+from types import SimpleNamespace
+import numpy as np
+
+from torch.nn.functional import softmax, cross_entropy
+from torch import nn
+from torch.nn import Conv1d, MaxPool1d, Linear, GRU
+import torch
+
+
+BIB = """
+
 
 @inproceedings{fbnetgen,
     title={{FBNETGEN}: Task-aware {GNN}-based f{MRI} Analysis via Functional Brain Network Generation},
@@ -13,16 +26,6 @@ Works simultaneously with time series and FNC data.
 }
 """
 
-from types import SimpleNamespace
-import numpy as np
-
-from torch.nn.functional import softmax, cross_entropy
-from torch import nn, optim
-from torch.nn import Conv1d, MaxPool1d, Linear, GRU
-from torch import nn
-import torch
-
-from .helper_functions import basic_handle_batch, basic_dataloader, BasicTrainer
 
 class FBNetGen(nn.Module):
     """
@@ -31,12 +34,26 @@ class FBNetGen(nn.Module):
     Original code: https://github.com/Wayfear/BrainNetworkTransformer
 
     Expected input shape: [batch_size, time_length, input_feature_size] for time series, [batch_size, input_feature_size, input_feature_size] for FNC.
-    Output: [batch_size, n_classes], loss_load = {"logits": logits}
+    Output: logits [batch_size, n_classes], learned graphs [batch_size, nodes, nodes]
     """
-    def __init__(self,
-                 input_size,
-                 output_size,
-        ):
+
+    INPUTS = ("timeseries", "fnc")
+    OUTPUTS = ("logits", "graph")
+    OPTIMIZER = {"lr": 1e-4, "weight_decay": 1e-4}
+    def __init__(
+        self,
+        input_size,
+        output_size,
+        extractor_type="gru",
+        embedding_size=16,
+        window_size=4,
+        num_gru_layers=4,
+        graph_generation="product",
+        group_loss=True,
+        sparsity_loss=True,
+        sparsity_loss_weight=0.1,
+        time_length=None,
+    ):
         """
         Initialize FBNetGen model.
         Args:
@@ -44,47 +61,24 @@ class FBNetGen(nn.Module):
                 Common to all models, for FNC models it is the number of nodes (width or length) in the FNC matrix.
             output_size (int): Number of classes for classification. \
                 Common to all models.
+            The rest are FBNetGen hyperparameters; time_length is needed only by the "cnn" extractor.
         """
 
         super().__init__()
 
-        self.lr = 1e-4 # learning rate used in the paper. Defined like this in every model for reference.
-        self.weight_decay = 1e-4 # weight decay used by the optimizer
-
-        # FBNetGen loss configuration
-        group_loss = True
-        sparsity_loss = True
-        sparsity_loss_weight = 0.1
         self.criterion = FBNetGenLoss(group_loss, sparsity_loss, sparsity_loss_weight)
 
-        model_cfg = {
-            "extractor_type": "gru",
-            "embedding_size": 16,
-            "window_size": 4,
-            "cnn_pool_size": 16,
-            "graph_generation": "product",  # product or linear
-            "num_gru_layers": 4,
-            "dropout": 0.5,
-            # loss
-            "group_loss": True,
-            "sparsity_loss": True,
-            "sparsity_loss_weight": 1e-4,
-            # data shape
-            "timeseries_sz": None, # some FBNetGen modules need time length to initialize (extractor_type = 'cnn')
-            "node_sz": input_size,
-            "node_feature_sz": input_size,
-            "output_size": output_size,
-            # optimizer
-            "optimizer": {"lr": self.lr, "weight_decay": self.weight_decay},
-        }
-
-        def dict_to_namespace(d):
-            """Convert nested dict to nested SimpleNamespace"""
-            if isinstance(d, dict):
-                return SimpleNamespace(**{k: dict_to_namespace(v) for k, v in d.items()})
-            return d
-        
-        model_cfg = dict_to_namespace(model_cfg)
+        model_cfg = SimpleNamespace(
+            extractor_type=extractor_type,
+            embedding_size=embedding_size,
+            window_size=window_size,
+            graph_generation=graph_generation,
+            num_gru_layers=num_gru_layers,
+            timeseries_sz=time_length,
+            node_sz=input_size,
+            node_feature_sz=input_size,
+            output_size=output_size,
+        )
 
         assert model_cfg.extractor_type in ["cnn", "gru"]
         assert model_cfg.graph_generation in ["linear", "product"]
@@ -130,133 +124,8 @@ class FBNetGen(nn.Module):
         m = self.emb2graph(x)
 
         logits = self.predictor(m, node_feature)
-        loss_load = {
-            "logits": logits,
-            "learned_matrix": m
-        }
+        return logits, m
 
-        return logits, loss_load
-
-    #### Helper functions for model training and evaluation ####
-
-    def compute_loss(self, loss_load, targets):
-        """
-        Standard loss computation routine for models.
-        Args:
-            loss_load (dict): Forward's second output for the batch.
-            targets (torch.Tensor): True labels for the batch.
-        
-        Returns
-        -------
-        loss : Tensor
-            Loss for backpropagation.
-        logs : dict
-            Dictionary containing the loss components for logs.
-        """
-
-        loss, loss_log = self.criterion(loss_load, targets)
-        return loss, loss_log
-
-    def handle_batch(self, batch):
-        """
-        Standard batch handling routine for models. 
-        Returns loss for backprop and a dictionary of classification metrics and losses for logs.
-        
-        Args:
-            batch (tuple): A batch containing the time series data and labels as a tuple.
-        Returns
-        -------
-        loss : Tensor
-            Loss for backpropagation.
-        batch_log : dict
-            Dictionary of classification metrics and losses for logs.
-        """
-        
-        loss, batch_log = basic_handle_batch(self, batch)
-        return loss, batch_log
-    
-    def get_optimizer(self, lr=None):
-        """
-        Standard optimizer getter routine for models.
-        """
-        if lr is None:
-            lr = self.lr
-        optimizer = optim.Adam(
-            self.parameters(),
-            lr=lr,
-            weight_decay=self.weight_decay,
-        )
-
-        return optimizer
-
-    @staticmethod
-    def prepare_dataloader(data,
-                           labels,
-                           batch_size: int = 64,
-                           shuffle: bool = True,
-                           window_size = 4):
-        """
-        Returns torch DataLoader that produces appropriate batches for the model (can pass to `handle_batch`)
-        Args:
-            data (array-like): Time series data of shape (B, T, D).
-            labels (array-like): Class labels for the data.
-            batch_size (int, optional): Batch size for the DataLoader. Defaults to 64.
-            shuffle (bool, optional): Whether to shuffle batching in the DataLoader. Defaults to True.
-        
-        Returns:
-            DataLoader: A PyTorch DataLoader generating the batches of time series data and labels. 
-        """
-        # FBNetGen needs time series length to be divisible by window_size hyperparam
-        T = data.shape[1]
-        if T % window_size != 0:
-            rem = T % window_size
-            data = data[:, :-rem, :]
-
-        return basic_dataloader(data,
-                                labels,
-                                type="ALL",
-                                batch_size=batch_size,
-                                shuffle=shuffle)
-    
-    def train_model(self,
-              train_loader,
-              val_loader,
-              test_loader,
-              epochs: int = 200,
-              lr: float = None,
-              device: str = None,
-              patience: int = 30,
-        ):
-        """
-        Standard model training routine.
-        Args:
-            train_loader (DataLoader): DataLoader for the training set. Used for training.
-            val_loader (DataLoader): DataLoader for the validation set. Used during training to find most generalizable model.
-            test_loader (DataLoader): DataLoader for the test set.
-            epochs (int, optional): Number of training epochs. Defaults to 200.
-            lr (float, optional): Optimizer learning rate (default: use model's self.lr).
-            device (str, optional): Device to train the model on: "cuda", "mps", or "cpu". Default: auto-detect (cuda -> mps -> cpu).
-            patience (int, optional): Early stopping patience (in epochs). Defaults to 30.
-        Returns
-        -------
-        (train_log, test_log, predictions_log) : tuple of pandas.DataFrame
-            Each with "model" already stamped; cvbench adds "fold" (and, for
-            predictions_log, "sample_id").
-        """
-
-        trainer = BasicTrainer(
-            model=self,
-            train_loader=train_loader,
-            val_loader=val_loader,
-            test_loader=test_loader,
-            epochs=epochs,
-            lr=lr,
-            device=device,
-            patience=patience,
-        )
-        
-        return trainer.run()
-    
 
 class FBNetGenLoss:
     def __init__(self, group_loss=True, sparsity_loss=True, sparsity_loss_weight=0.1):
@@ -264,25 +133,13 @@ class FBNetGenLoss:
         self.sparsity_loss = sparsity_loss
         self.sparsity_loss_weight = sparsity_loss_weight
 
-    def __call__(self, loss_load, target):
-        logits = loss_load["logits"]
-        learned_matrix = loss_load["learned_matrix"]
-
-        ce_loss = cross_entropy(logits, target)
-        loss_log = {"ce_loss": ce_loss.detach().cpu().item()}
-        loss = 2 * ce_loss
-
+    def __call__(self, logits, graph, label):
+        loss = 2 * cross_entropy(logits, label)
         if self.group_loss:
-            group_loss = 2 * self.intra_loss(target, learned_matrix) + self.inner_loss(target, learned_matrix)
-            loss_log["group_loss"] = group_loss.detach().cpu().item()
-            loss += group_loss
-
+            loss += 2 * self.intra_loss(label, graph) + self.inner_loss(label, graph)
         if self.sparsity_loss:
-            sparsity_loss = learned_matrix.abs().mean()
-            loss_log["sparsity_loss"] = sparsity_loss.detach().cpu().item()
-            loss += self.sparsity_loss_weight * sparsity_loss
-
-        return loss, loss_log
+            loss += self.sparsity_loss_weight * graph.abs().mean()
+        return loss
 
     def inner_loss(self, label, matrices):
         loss = 0
@@ -308,7 +165,7 @@ class FBNetGenLoss:
             return 1 - torch.mean(torch.pow(a - b, 2))
 
         return 0
-    
+
 
 class GruKRegion(nn.Module):
     def __init__(self, kernel_size=8, layers=4, out_size=8, dropout=0.5):
@@ -467,7 +324,6 @@ class GNNPredictor(nn.Module):
         x = x.view(bz, -1)
 
         return self.fcn(x)
-    
 
 
 class Embed2GraphByLinear(nn.Module):
@@ -490,8 +346,8 @@ class Embed2GraphByLinear(nn.Module):
         off_diag = np.ones([roi_num, roi_num])
         rel_rec = np.array(encode_onehot(np.where(off_diag)[0]), dtype=np.float32)
         rel_send = np.array(encode_onehot(np.where(off_diag)[1]), dtype=np.float32)
-        self.rel_rec = torch.FloatTensor(rel_rec).cuda()
-        self.rel_send = torch.FloatTensor(rel_send).cuda()
+        self.register_buffer("rel_rec", torch.FloatTensor(rel_rec), persistent=False)
+        self.register_buffer("rel_send", torch.FloatTensor(rel_send), persistent=False)
 
     def forward(self, x):
         batch_sz, region_num, _ = x.shape

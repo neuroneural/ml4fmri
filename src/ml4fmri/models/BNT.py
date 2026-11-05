@@ -1,8 +1,22 @@
 # pylint: disable=invalid-name, missing-function-docstring, missing-class-docstring, unused-argument, too-few-public-methods, no-member, too-many-arguments, line-too-long, too-many-instance-attributes
 """
-BNT model module
+BNT model module.
 
-Works with FNC data.
+Brain Network Transformer, works with FNC data.
+"""
+
+
+import math
+from torch.nn.functional import softmax
+from torch.nn import Parameter, TransformerEncoderLayer, functional as F
+from torch import nn
+import torch
+
+from types import SimpleNamespace
+
+
+BIB = """
+
 
 @inproceedings{bnt,
     title={Brain Network Transformer},
@@ -15,46 +29,44 @@ Works with FNC data.
 """
 
 
-import numpy as np
-import math
-from torch.nn.functional import softmax
-from torch.nn import Parameter, TransformerEncoderLayer, functional as F
-from torch import nn, optim
-import torch
-
-from types import SimpleNamespace
-
-from .helper_functions import basic_ce_loss, basic_handle_batch, basic_dataloader, BasicTrainer
-
 class BNT(nn.Module):
     """
     FNC MODEL
     BrainNetworkTransformer for fMRI data from https://doi.org/10.48550/arXiv.2210.06681
     Original implementation: https://github.com/Wayfear/BrainNetworkTransformer
     """
-    def __init__(self,
-                 input_size,
-                 output_size,
-        ):
+
+    INPUTS = ("fnc",)
+    OPTIMIZER = {"lr": 1e-4, "weight_decay": 1e-4}
+    def __init__(
+        self,
+        input_size,
+        output_size,
+        pooled_nodes=100,
+        hidden_size=1024,
+        n_heads=4,
+        pos_encoding="none",
+        pos_embed_dim=360,
+        orthogonal=True,
+        freeze_center=True,
+        project_assignment=True,
+    ):
         super().__init__()
 
-        self.lr = 1e-4  # learning rate used in the paper. Defined like this in every model for reference.
-        self.weight_decay = 1e-4  # weight decay used by optimizer
 
         model_cfg = {
-            "sizes": [360, 100],  # Note: The input node size should not be included here
+            # nodes per stage: the second stage pools them down to pooled_nodes
+            "sizes": [input_size, pooled_nodes],
             "pooling": [False, True],
-            "pos_encoding": "none",  # 'identity', 'none'
-            "orthogonal": True,
-            "freeze_center": True,
-            "project_assignment": True,
-            "pos_embed_dim": 360,
+            "pos_encoding": pos_encoding,  # 'identity', 'none'
+            "orthogonal": orthogonal,
+            "freeze_center": freeze_center,
+            "project_assignment": project_assignment,
+            "pos_embed_dim": pos_embed_dim,
             # data shape
             "node_sz": input_size,
             "node_feature_sz": input_size,
             "output_size": output_size,
-            # optimizer
-            "optimizer": {"lr": 1e-4, "weight_decay": 1e-4},
         }
 
         def dict_to_namespace(d):
@@ -62,7 +74,7 @@ class BNT(nn.Module):
             if isinstance(d, dict):
                 return SimpleNamespace(**{k: dict_to_namespace(v) for k, v in d.items()})
             return d
-        
+
         model_cfg = dict_to_namespace(model_cfg)
 
         self.attention_list = nn.ModuleList()
@@ -78,7 +90,6 @@ class BNT(nn.Module):
             nn.init.kaiming_normal_(self.node_identity)
 
         sizes = model_cfg.sizes
-        sizes[0] = model_cfg.node_sz
         in_sizes = [model_cfg.node_sz] + sizes[:-1]
         do_pooling = model_cfg.pooling
         self.do_pooling = do_pooling
@@ -90,13 +101,13 @@ class BNT(nn.Module):
             enc = TransPoolingEncoder(
                 input_feature_size=curr_feat,        # previous stage's output feature width
                 input_node_num=in_sizes[index],
-                hidden_size=1024,
+                hidden_size=hidden_size,
                 output_node_num=size,
                 pooling=do_pooling[index],
                 orthogonal=model_cfg.orthogonal,
                 freeze_center=model_cfg.freeze_center,
                 project_assignment=model_cfg.project_assignment,
-                n_head=4,                            # keep fixed heads
+                n_head=n_heads,
             )
             self.attention_list.append(enc)
             curr_feat = enc.out_feature_size        # <- adopt padded width for next stage
@@ -141,7 +152,7 @@ class BNT(nn.Module):
             else:
                 loss_all += decs[index].loss(assignment)
         return loss_all
-    
+
     def forward(self, node_feature: torch.tensor):
         (
             bz,
@@ -164,120 +175,8 @@ class BNT(nn.Module):
         node_feature = node_feature.reshape((bz, -1))
 
         logits = self.fc(node_feature)
-        return logits, {"logits": logits}
+        return logits
 
-    #### Helper functions for model training and evaluation ####
-
-    def compute_loss(self, loss_load, targets):
-        """
-        Standard loss computation routine for models.
-        Args:
-            loss_load (dict): Forward's second output for the batch.
-            targets (torch.Tensor): True labels for the batch.
-        
-        Returns
-        -------
-        loss : Tensor
-            Loss for backpropagation.
-        logs : dict
-            Dictionary containing the loss components for logs.
-        """
-
-        loss, loss_log = basic_ce_loss(loss_load["logits"], targets)
-        return loss, loss_log
-
-    def handle_batch(self, batch):
-        """
-        Standard batch handling routine for models. 
-        Returns loss for backprop and a dictionary of classification metrics and losses for logs.
-        
-        Args:
-            batch (tuple): A batch containing the time series data and labels as a tuple.
-        Returns
-        -------
-        loss : Tensor
-            Loss for backpropagation.
-        batch_log : dict
-            Dictionary of classification metrics and losses for logs.
-        """
-
-        loss, batch_log = basic_handle_batch(self, batch)
-        return loss, batch_log
-    
-    def get_optimizer(self, lr=None):
-        """
-        Standard optimizer getter routine for models.
-        """
-        if lr is None:
-            lr = self.lr
-
-        optimizer = optim.Adam(
-            self.parameters(),
-            lr=lr,
-            weight_decay=self.weight_decay,
-        )
-        return optimizer
-
-    @staticmethod
-    def prepare_dataloader(data,
-                           labels,
-                           batch_size: int = 64,
-                           shuffle: bool = True):
-        """
-        Returns torch DataLoader that produces appropriate batches for the model (can pass to `handle_batch`)
-        Args:
-            data (array-like): Time series data of shape (B, T, D).
-            labels (array-like): Class labels for the data.
-            batch_size (int, optional): Batch size for the DataLoader. Defaults to 64.
-            shuffle (bool, optional): Whether to shuffle batching in the DataLoader. Defaults to True.
-        
-        Returns:
-            DataLoader: A PyTorch DataLoader generating the batches of time series data and labels. 
-        """
-        return basic_dataloader(data,
-                                labels,
-                                type="FNC",
-                                batch_size=batch_size,
-                                shuffle=shuffle)
-    
-    def train_model(self,
-              train_loader,
-              val_loader,
-              test_loader,
-              epochs: int = 200,
-              lr: float = None,
-              device: str = None,
-              patience: int = 30,
-        ):
-        """
-        Standard model training routine.
-        Args:
-            train_loader (DataLoader): DataLoader for the training set. Used for training.
-            val_loader (DataLoader): DataLoader for the validation set. Used during training to find most generalizable model.
-            test_loader (DataLoader): DataLoader for the test set.
-            epochs (int, optional): Number of training epochs. Defaults to 200.
-            lr (float, optional): Optimizer learning rate (default: use model's self.lr).
-            device (str, optional): Device to train the model on: "cuda", "mps", or "cpu". Default: auto-detect (cuda -> mps -> cpu).
-            patience (int, optional): Early stopping patience (in epochs). Defaults to 30.
-        Returns
-        -------
-        (train_log, test_log, predictions_log) : tuple of pandas.DataFrame
-            Each with "model" already stamped; cvbench adds "fold" (and, for
-            predictions_log, "sample_id").
-        """
-
-        trainer = BasicTrainer(
-            model=self,
-            train_loader=train_loader,
-            val_loader=val_loader,
-            test_loader=test_loader,
-            epochs=epochs,
-            lr=lr,
-            device=device,
-            patience=patience,
-        )
-        
-        return trainer.run()
 
 class TransPoolingEncoder(nn.Module):
     """
@@ -349,7 +248,7 @@ class TransPoolingEncoder(nn.Module):
     def loss(self, assignment):
         return self.dec.loss(assignment)
 
-    
+
 class DEC(nn.Module):
     def __init__(
         self,
@@ -583,5 +482,3 @@ class InterpretableTransformerEncoder(TransformerEncoderLayer):
 
     def get_attention_weights(self):
         return self.attention_weights
-
-    

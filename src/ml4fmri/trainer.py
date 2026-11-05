@@ -4,6 +4,7 @@ Test evaluation happens outside, facilitated by `predict()` (raw outputs) and `e
 """
 
 import csv
+import inspect
 import json
 import os
 import threading
@@ -20,46 +21,66 @@ from accelerate.utils import (
 )
 
 
+class Metric: # TODO maybe move it to metrics.py?
+    """
+    A class for metrics (or the loss) computed from named batch values: dataset fields and model outputs.
+
+    Modes:
+        "mean":   fn(*inputs) on each batch, as tensors; averaged over samples, batches and processes (e.g., loss, accuracy).
+        "gather": inputs collected from all batches and processes; fn(*inputs) once per pass, on all samples as numpy (e.g. AUC).
+        "sum":    {per_batch(*inputs) on each batch returns counts (a tensor), summed over; fn(counts) once per pass, as numpy} rewrite it from scratch, I didn't get the point. if confusion matrx example is correct, try to explain using it in mind. (e.g. unnormalized confusion matrix).
+    fn returns a number, logged as `<set>_<name>`, or a dict of numbers, logged as
+    `<set>_<key>` ("gather" and "sum" modes). `inputs` default to the names of fn's
+    required arguments (per_batch's in "sum" mode).
+    """
+
+    def __init__(self, fn, inputs=None, mode="mean", per_batch=None):
+        if mode not in ("mean", "gather", "sum"):
+            raise ValueError(f"mode must be 'mean', 'gather' or 'sum', got {mode!r}")
+        if (mode == "sum") != (per_batch is not None):
+            raise ValueError("per_batch goes with mode='sum', and only with it")
+        self.fn, self.mode, self.per_batch = fn, mode, per_batch
+        self.inputs = list(inputs) if inputs is not None else _arg_names(per_batch or fn)
+
+
 class Trainer:
     """
     One training run on objects built outside (model, loaders, optimizer, loss).
 
-    Batches are `(*inputs, target, index)`, `index` being the dataset row:
-        outputs = model(*inputs)
-        loss = criterion(outputs, target)
-    A tuple output is `(preds, extras)`, and only preds reach metrics and
-    predictions; multi-head models return a dict of preds instead.
+    Batches are dicts of named tensors, with "index" being the dataset row. The model takes
+    the fields its INPUTS name, in order; its outputs get the names in OUTPUTS (default
+    ("logits",)), unless forward returns a dict:
+        outputs = model(*[batch[name] for name in model.INPUTS])
+    The loss and metrics (see Metric) take their inputs by name, from fields and outputs.
 
     Args
     ----
     model : torch.nn.Module
-        Model to train (still on CPU).
+        Model to train (still on CPU), with INPUTS and optionally OUTPUTS (see above).
     train_loader : DataLoader
         Main training loader.
-    valid_loaders : DataLoader or {name: DataLoader}
+    valid_loaders : DataLoader or {name: DataLoader}, optional
         A single loader named "valid", or a dict of valid loaders; 
         each set logs `<name>_loss`, `<name>_<metric>`.
     optimizer : torch.optim.Optimizer
         Optimizer built on model.parameters().
-    criterion : callable
-        LOSS FUNCTION: (outputs, target) -> scalar loss.
+    loss : Metric # TODO let's assume that loss function is a function not metric. does keeping it a metric in the following code facilitate clarity? if not, let's remove it, if yes then let's wrap it in a Metric with mode="mean" and inputs from its signature
+        Loss on each batch ("mean" mode), backpropagated and logged as `<set>_loss`.
     epochs : int
         Maximum number of epochs to run.
     logdir : str, optional
         Log directory, default: logs/<timestamp>.
     scheduler_fn : callable, optional
         (optimizer, total_steps) -> LR scheduler, stepped every batch.
-    metrics_fn : callable, optional
-        Metric computation function: (preds, targets) as numpy -> {name: float}, on all samples of a set, train
-        included; loss metric is computed independently and always logged.
-    reducer : object, optional
-        Per-batch metrics reduction for outputs too big to gather across the loader (e.g.
-        segmentation): reducer.update(preds, target) -> {name: tensor} for each batch, summed
-        over batches and ranks; reducer.compute(sums) -> {name: float} at the end of a pass.
-        Works alongside metrics_fn: reduced and gathered metrics are merged.
-    selection : list of (validation_metric, mode)
+    metrics : {name: Metric}, optional
+        Metrics for every set, train included; see Metric for the modes.
+    rename : {field: name}, optional
+        Renames batch fields before use, e.g. {"TC": "timeseries"}. #TODO not sure if I like this design in the end, can we potentially drop rename dict?
+    selection : list of (validation_metric, mode), optional
         Criteria for selecting best checkpoints, e.g. ("valid_loss", "min"), ("site2_auc", "max").
         Each selection saves its best weights so that they all can be evaluated later.
+        Default: the first validation set's loss; without validation sets, the last epoch
+        ("epoch", "max"), saved as best_epoch.pt.
     patience : int, optional
         Early stop once no selection improved for `patience` epochs; off by default.
     mixed_precision : str
@@ -82,16 +103,16 @@ class Trainer:
         self,
         model,
         train_loader,
-        valid_loaders,
+        valid_loaders=None,
         *,
         optimizer,
-        criterion,
+        loss,
         epochs: int,
         logdir: str = None,
         scheduler_fn=None,
-        metrics_fn=None,
-        reducer=None,
-        selection=(("valid_loss", "min"),),
+        metrics=None,
+        rename=None,
+        selection=None,
         patience: int = None,
         mixed_precision: str = "no",
         compile: bool = False,
@@ -101,20 +122,36 @@ class Trainer:
         config: dict = None,
     ):
         self.model = model
-        if not isinstance(valid_loaders, dict):
+        if valid_loaders is None:
+            valid_loaders = {}
+        elif not isinstance(valid_loaders, dict):
             valid_loaders = {"valid": valid_loaders}
         self.loaders = {"train": train_loader, **valid_loaders}
         self.optimizer = optimizer
-        self.criterion = criterion
         self.scheduler_fn = scheduler_fn
-        self.metrics_fn = metrics_fn
-        self.reducer = reducer
+        self.loss = loss
+        self.metrics = metrics or {}
+        self.rename = rename or {}
+        if loss.mode != "mean":
+            raise ValueError("the loss is computed per batch: use mode='mean'")
+
+        # names of the model's inputs and outputs
+        if not hasattr(model, "INPUTS"):
+            raise ValueError("the model needs INPUTS: names of the batch fields forward() takes")
+        self.inputs = _names(model.INPUTS)
+        self.outputs = _names(getattr(model, "OUTPUTS", "logits"))
 
         self.epochs = epochs
+        # default selection: the first validation set's loss, or the last epoch without one
+        if selection is None:
+            names = list(valid_loaders)
+            selection = [(f"{names[0]}_loss", "min")] if names else [("epoch", "max")]
         self.selection = [tuple(s) for s in selection]
         if any(mode not in ("min", "max") for _, mode in self.selection):
             raise ValueError(f"selection modes must be 'min' or 'max', got {self.selection}")
         self.patience = patience
+        if patience and not self.selection:
+            raise ValueError("patience needs a selection to watch")
         self.compile = compile
         self.save_last = save_last
         self.verbose = verbose
@@ -146,7 +183,7 @@ class Trainer:
             row.update(self._resources())
             self.history.append(row)
 
-            # update the best epochs (saving their weights), save the resume state, log the epoch
+            # update bests and checkpoints, log the epoch
             improved = self._update_bests(row)
             if self.save_last:
                 self._save_last(epoch)
@@ -172,14 +209,16 @@ class Trainer:
         self._write_json("summary.json", {**report, "minutes": minutes})
         return report
 
-    def predict(self, loader, selection=None):
+    def predict(self, loader, selection=None, keep=None):
         """
-        Raw (preds, targets, indices) on any loader from all ranks, one row per dataset index;
-        call it on every rank. `selection` first loads that best checkpoint from disk;
-        otherwise the current weights are used.
+        Named values on any loader from all processes, as numpy with one row per dataset
+        index: `keep` (default: the model's outputs) and "index". Call it on every process.
+        `selection` first loads that best checkpoint from disk; otherwise the current
+        weights are used. #TODO this docstring is ass. please fix it, it doesn't have a proper opening like "A function to test incoming dataloder ..."
         """
         self._load(selection)
-        return self._run_loader(self._prepare_eval(loader), gather=True)[1]
+        keep = [*(keep or self.outputs), "index"]
+        return self._run_loader(self._prepare_eval(loader), keep=keep, score=False)[1]
 
     def evaluate(self, loader, selection=None):
         """Loss and metrics on any loader, scored like a validation set; see predict()."""
@@ -192,9 +231,8 @@ class Trainer:
 
     def _setup(self):
         """Fit objects to the hardware, build the scheduler, reset run state."""
-        # adapt objects to the hardware: model and optimizer to the device (DDP-wrapped when
-        # there are several processes), train loader split across processes and padded to
-        # equal length, as DDP syncs every step
+        # adapt to the hardware: model and optimizer to the device (DDP-wrapped if several
+        # processes), train loader split across them, padded to equal length (DDP syncs each step)
         train, *valid = self.loaders.values()
         self.model, self.optimizer, train = self.accelerator.prepare(
             self.model, self.optimizer, train
@@ -207,8 +245,8 @@ class Trainer:
         if self.compile:  # after DDP wrapping, as PyTorch recommends
             self.model = torch.compile(self.model)
 
-        # LR scheduler, sized by this process's share of train batches; not passed to prepare(),
-        # which would step it num_processes times per call # TODO are you sure about this? I am ot familiar with this functionality, just wanna be sure this claim is real and tested
+        # build the LR scheduler on this process's share of train batches; not passed to
+        # prepare(), which would step it num_processes times per call
         self.scheduler = None
         if self.scheduler_fn is not None:
             total_steps = self.epochs * len(self.loaders["train"])
@@ -238,37 +276,39 @@ class Trainer:
                 self._log(f"GPU utilization and power not logged: {error}")
 
     def _score(self, loader, train=False):
-        """
-        Loss and metrics of one pass: metrics_fn on the gathered outputs and reducer on the
-        per-batch sums, merged; each runs only when given.
-        """
-        gather, reduce = self.metrics_fn is not None, self.reducer is not None
-        loss, gathered, sums = self._run_loader(loader, train, gather, reduce)
+        """Loss and metrics of one pass; see Metric for the modes."""
+        names = {name for m in self.metrics.values() if m.mode == "gather" for name in m.inputs}
+        keep = sorted(names | {"index"}) if names else ()
+        totals, kept = self._run_loader(loader, train, keep)
+        n = totals["n"].item()
 
-        metrics = {"loss": loss}
-        if gather:
-            preds, targets, _ = gathered
-            metrics.update(self.metrics_fn(preds, targets))
-        if reduce:
-            metrics.update(self.reducer.compute(sums))
-        return metrics
+        scores = {"loss": (totals["loss"] / n).item()}
+        for name, metric in self.metrics.items():
+            if metric.mode == "mean":
+                value = (totals["mean"][name] / n).item()
+            elif metric.mode == "sum":
+                value = metric.fn(totals["sum"][name].cpu().numpy())
+            else:
+                value = metric.fn(*[kept[k] for k in metric.inputs])
+            _merge(scores, name, value)
+        return scores
 
-    def _run_loader(self, loader, train=False, gather=False, reduce=False):
+    def _run_loader(self, loader, train=False, keep=(), score=True):
         """
-        One pass over a prepared loader, training if `train`. Returns the mean loss, then
-        (preds, targets, indices) from all ranks as numpy with one row per dataset index if
-        `gather`, and the reducer's sums over batches and ranks if `reduce` (else None each).
+        Do one pass over a prepared loader, training if `train`. Returns the totals over all 
+        processes (loss, sample count n, "mean" and "sum" metric terms) when `score`, and the
+        `keep` values from all processes as numpy, one row per dataset index. # TODO about poor comments. here for example I added Do in the very beginning to make it clearer. function typically does something; objects are more likely to be described as nouns
         """
         self.model.train(train)
-        loss_sum, n_seen, kept, batch_sums = 0.0, 0, [], []
+        total_stats, kept = {"loss": 0.0, "n": 0, "mean": {}, "sum": {}}, [] # TODO same about naming here, I renamed total_stats. kept is still a bit unclear. 
 
         for batch in loader:
-            *inputs, target, index = batch
+            batch = {self.rename.get(name, name): value for name, value in batch.items()}
 
             # forward and loss; backward and steps when training
             with torch.set_grad_enabled(train):
-                outputs = self.model(*inputs)
-                loss = self.criterion(outputs, target)
+                values = {**batch, **self._forward(batch)} # TODO we are starting to get too many helper functions. I think some of them like forward here can br unrolled in place. otherwise the place where model does the work is hidden a bit.
+                loss = self.loss.fn(*_pick(values, self.loss.inputs, "the loss")) if score else None
             if train:
                 self.accelerator.backward(loss)
                 self.optimizer.step()
@@ -276,43 +316,59 @@ class Trainer:
                     self.scheduler.step()
                 self.optimizer.zero_grad()
 
-            # accumulate this process's loss and outputs; they stay on the device, so batches
-            # don't wait on CPU copies or other processes
-            loss_sum += loss.detach() * len(index)
-            n_seen += len(index)
-            preds = outputs[0] if isinstance(outputs, tuple) else outputs
-            preds = recursively_apply(torch.Tensor.detach, preds)
-            if gather:
-                kept.append((preds, target, index))
-            if reduce:
-                batch_sums.append(self.reducer.update(preds, target))
-            # TODO I have a question about how metrics work right now, how agnostic it is. my idea for the reduced and gathered metrics is for the logic for them to be agnostic to what inputs and outputs the model requires and outputs, so that a simple CE-trained classifier and a multiple-task-and-outputs model can be trained with the same trainer.
-            # TODO I also want the logic for reduced and gathered metrics to be similar (if one is computed by a function, the other should be computed by something like that too). making them symmetric makes understanding their roles and behavior easier
+            # accumulate on the device, so batches don't wait on CPU copies or other processes
+            values = recursively_apply(torch.Tensor.detach, values)
+            if score:
+                self._accumulate(total_stats, values, loss)
+            if keep:
+                kept.append(dict(zip(keep, _pick(values, keep, "keep"))))
 
-        # mean loss over all processes' samples
-        totals = torch.stack([loss_sum, loss_sum.new_tensor(n_seen)])
-        totals = self.accelerator.reduce(totals, "sum")
-        loss = (totals[0] / totals[1]).item()
+        # sum this process's totals over processes
+        if score:
+            total_stats["n"] = torch.tensor(float(total_stats["n"]), device=self.accelerator.device)
+            total_stats = self.accelerator.reduce(total_stats, "sum")
+        if not keep:
+            return total_stats, None
 
-        # reducer sums: added over this process's batches, then over processes
-        sums = None
-        if reduce:
-            sums = {name: sum(batch[name] for batch in batch_sums) for name in batch_sums[0]}
-            sums = self.accelerator.reduce(sums, "sum")
-            sums = recursively_apply(lambda t: t.cpu().numpy(), sums)
-        if not gather:
-            return loss, None, sums
-
-        # collect all processes' outputs in one gather; gather needs equal sizes, so each
-        # process pads its outputs, with index -1 marking the padding rows
+        # collect all processes' kept values in one gather; gather needs equal sizes, so each
+        # process pads its values, with index -1 marking the padding rows
         kept = self.accelerator.pad_across_processes(concatenate(kept), pad_index=-1)
         kept = self.accelerator.gather(kept)
 
         # keep one row per dataset index, dropping padding and repeated samples
-        index = kept[2].cpu().numpy()
+        index = kept["index"].cpu().numpy()
         _, first = np.unique(index, return_index=True)
         first = first[index[first] >= 0]
-        return loss, recursively_apply(lambda t: t.cpu().numpy()[first], kept), sums
+        return total_stats, recursively_apply(lambda t: t.cpu().numpy()[first], kept)
+
+    def _forward(self, batch):
+        """The model's outputs on a batch, by name.""" # TODO action words to functions
+        outputs = self.model(*_pick(batch, self.inputs, "the model"))
+        if not isinstance(outputs, dict):
+            outputs = outputs if isinstance(outputs, (tuple, list)) else (outputs,)
+            if len(outputs) != len(self.outputs):
+                raise ValueError(
+                    f"the model returned {len(outputs)} outputs; OUTPUTS names {self.outputs}"
+                )
+            outputs = dict(zip(self.outputs, outputs))
+        clash = sorted(batch.keys() & outputs.keys())
+        if clash:
+            raise ValueError(f"model outputs {clash} have the names of batch fields")
+        return outputs
+
+
+    def _accumulate(self, total_stats, values, loss):
+        """Add a batch's loss and its "mean" and "sum" metric terms to this process's totals."""
+        n = len(_pick(values, ["index"], "the trainer")[0])
+        total_stats["loss"] += loss.detach() * n
+        total_stats["n"] += n
+        for name, metric in self.metrics.items():
+            args = _pick(values, metric.inputs, f"metric {name!r}")
+            if metric.mode == "mean":
+                value = torch.as_tensor(metric.fn(*args), dtype=torch.float32)
+                total_stats["mean"][name] = total_stats["mean"].get(name, 0) + value.to(loss.device) * n
+            elif metric.mode == "sum":
+                total_stats["sum"][name] = total_stats["sum"].get(name, 0) + metric.per_batch(*args)
 
     def _update_bests(self, row):
         """Track each selection's best epoch; rank 0 saves its weights in the background."""
@@ -342,7 +398,7 @@ class Trainer:
         if self._monitor is not None:
             local.extend(self._monitor.pop())
 
-        # combine all processes' values: max for memory, mean for utilization and power #TODO can we also log (store) each process values separately? so that if needed I could investigate what job was slower. are these logs saved 
+        # combine all processes' values: max for memory, mean for utilization and power
         ranks = self.accelerator.gather(torch.tensor([local], device=self.accelerator.device))
         names = ["ram_gb", "gpu_mem_gb", "gpu_util", "gpu_power_w"]
         return {
@@ -423,12 +479,14 @@ class Trainer:
             "model": {
                 "class": _name(model),
                 "parameters": sum(p.numel() for p in model.parameters()),
+                "inputs": self.inputs,
+                "outputs": getattr(model, "OUTPUTS", None),
             },
             "optimizer": {"class": _name(optimizer), **optimizer.defaults},
             "scheduler": scheduler,
-            "criterion": _name(self.criterion),
-            "metrics_fn": self.metrics_fn and _name(self.metrics_fn),
-            "reducer": self.reducer and _name(self.reducer),
+            "loss": _describe(self.loss),
+            "metrics": {name: _describe(metric) for name, metric in self.metrics.items()},
+            "rename": self.rename,
             "loaders": {
                 name: {"samples": len(loader.dataset), "batches_per_rank": len(loader)}
                 for name, loader in self.loaders.items()
@@ -450,7 +508,8 @@ class Trainer:
                 writer.writeheader()
             writer.writerow(row)
 
-        shown = [k for k in row if k.endswith("_loss") or k in dict(self.selection)]
+        shown = [k for k in row if k != "epoch"
+                 and (k.endswith("_loss") or k in dict(self.selection))]
         scores = "  ".join(f"{k} {row[k]:.4g}" for k in shown)
         marks = f"  * {', '.join(improved)}" if improved else ""
         self._log(f"epoch {row['epoch']:>3}  {scores}  {row['seconds']}s{marks}")
@@ -471,7 +530,7 @@ class Trainer:
                 json.dump(obj, handle, indent=2, default=str)
 
 
-class _GPUMonitor:
+class _GPUMonitor: # TODO think thisn can be moved to utils.py
     """Samples a GPU's utilization (%) and power (W) every `interval` seconds, in a thread."""
 
     def __init__(self, device, interval=1.0):
@@ -505,6 +564,40 @@ def _ram_gb():
 def _name(obj):
     """Readable name of a function, method or object's class."""
     return getattr(obj, "__qualname__", type(obj).__name__)
+
+
+def _names(value):
+    """A name or names, as a tuple."""
+    return (value,) if isinstance(value, str) else tuple(value)
+
+
+def _arg_names(fn):
+    """Names of a function's required positional arguments."""
+    kinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    params = inspect.signature(fn).parameters.values()
+    return [p.name for p in params if p.kind in kinds and p.default is p.empty]
+
+
+def _pick(values, names, user):
+    """Values by name, in order; a missing name raises, listing the available ones."""
+    missing = [name for name in names if name not in values]
+    if missing:
+        raise KeyError(f"{user} needs {missing}; batch fields and outputs: {sorted(values)}")
+    return [values[name] for name in names]
+
+
+def _merge(scores, name, value):
+    """Add a metric's value to scores: a number under `name`, a dict under its keys."""
+    for key, v in (value.items() if isinstance(value, dict) else [(name, value)]):
+        if key in scores:
+            raise ValueError(f"metric name {key!r} is used twice")
+        scores[key] = v
+
+
+def _describe(metric): # TODO do we need these helper functions, can we do it in place/move to utils those thatare reusable anywhere else potentially? 
+    """A Metric as plain values, for config.json."""
+    info = {"fn": _name(metric.fn), "inputs": metric.inputs, "mode": metric.mode}
+    return {**info, "per_batch": _name(metric.per_batch)} if metric.per_batch else info
 
 
 def _to_cpu(tensor):
