@@ -8,6 +8,7 @@ BIB lists the papers that used it.
 
 import torch
 from torch import nn
+from torch.nn.functional import cross_entropy
 
 
 BIB = """
@@ -54,6 +55,7 @@ class meanLSTM(nn.Module):
     """
 
     INPUTS = ("timeseries",)
+    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 4e-5}
 
     def __init__(
@@ -102,3 +104,7 @@ class meanLSTM(nn.Module):
         logits = self.fc(lstm_output)
 
         return logits
+
+    def criterion(self, logits, label):
+        """Compute cross-entropy on the logits."""
+        return cross_entropy(logits, label)

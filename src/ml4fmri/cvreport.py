@@ -26,7 +26,7 @@ results behind. Layout of a results directory:
 ├── fold_records/
 │   ├── sample_order.csv         # pos,sample_id: decodes indices.json; only with sample_ids=
 │   └── fold_00/indices.json     # positional train/valid/test indices
-└── runs/<model>/fold_00/        # the Trainer's logs: config.json, epochs.csv, checkpoints/...
+└── runs/<model>/fold_00/        # the Trainer's logs: config.yaml, epochs.csv, checkpoints/...
 ```
 
 Notes
@@ -228,8 +228,8 @@ def cvbench(
     # rough check; it doesn't guarantee that the models will work yet, but it's a start for debugging
     for model_class in custom_models_list:
         assert isinstance(model_class, type), f"Custom model '{model_class}' is not a class"
-        assert hasattr(model_class, "INPUTS"), \
-            f"Custom model '{model_class}' needs INPUTS naming its inputs, e.g. ('timeseries',); " \
+        assert hasattr(model_class, "INPUTS") and hasattr(model_class, "OUTPUTS"), \
+            f"Custom model '{model_class}' needs INPUTS, OUTPUTS and a criterion; " \
             "see ml4fmri.models.meanMLP for the model contract"
         if model_class.__name__ in chosen_model_dict:
             LOGGER.warning(

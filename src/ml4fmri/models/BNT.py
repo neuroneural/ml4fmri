@@ -10,6 +10,7 @@ import math
 from torch.nn.functional import softmax
 from torch.nn import Parameter, TransformerEncoderLayer, functional as F
 from torch import nn
+from torch.nn.functional import cross_entropy
 import torch
 
 from types import SimpleNamespace
@@ -37,6 +38,7 @@ class BNT(nn.Module):
     """
 
     INPUTS = ("fnc",)
+    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 1e-4, "weight_decay": 1e-4}
     def __init__(
         self,
@@ -176,6 +178,10 @@ class BNT(nn.Module):
 
         logits = self.fc(node_feature)
         return logits
+
+    def criterion(self, logits, label):
+        """Compute cross-entropy on the logits."""
+        return cross_entropy(logits, label)
 
 
 class TransPoolingEncoder(nn.Module):

@@ -134,12 +134,14 @@ class FBNetGenLoss:
         self.sparsity_loss_weight = sparsity_loss_weight
 
     def __call__(self, logits, graph, label):
-        loss = 2 * cross_entropy(logits, label)
+        """Compute the loss terms: weighted cross-entropy, group and sparsity losses."""
+        terms = {"ce": 2 * cross_entropy(logits, label)}
         if self.group_loss:
-            loss += 2 * self.intra_loss(label, graph) + self.inner_loss(label, graph)
+            group = 2 * self.intra_loss(label, graph) + self.inner_loss(label, graph)
+            terms["group"] = logits.new_tensor(0.0) + group  # a tensor even when both are 0
         if self.sparsity_loss:
-            loss += self.sparsity_loss_weight * graph.abs().mean()
-        return loss
+            terms["sparsity"] = self.sparsity_loss_weight * graph.abs().mean()
+        return terms
 
     def inner_loss(self, label, matrices):
         loss = 0

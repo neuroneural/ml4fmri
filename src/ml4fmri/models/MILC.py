@@ -42,6 +42,7 @@ class MILC(nn.Module):
     """
 
     INPUTS = ("timeseries",)
+    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 2e-4, "eps": 1e-5}
 
     def __init__(
@@ -143,14 +144,14 @@ class MILC(nn.Module):
         return logits
 
     def criterion(self, logits, label):
-        """Compute cross-entropy plus L1 on the LSTM and attention weights (biases excluded)."""
+        """Compute cross-entropy and L1 on the LSTM and attention weights (biases excluded)."""
         reg = sum(
             p.abs().sum()
             for module in (self.lstm, self.attn)
             for name, p in module.named_parameters()
             if "bias" not in name
         )
-        return cross_entropy(logits, label) + self.reg_param * reg
+        return {"ce": cross_entropy(logits, label), "l1": self.reg_param * reg}
 
 
 class LSTM(nn.Module):

@@ -36,6 +36,7 @@ class Glacier(nn.Module):
     """
 
     INPUTS = ("timeseries",)
+    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 2e-4}
     # DDP option: some parameters get no gradient (only the attention's weights are used,
     # not its outputs), so DDP must not wait for them
@@ -201,14 +202,14 @@ class Glacier(nn.Module):
         return logits
 
     def criterion(self, logits, label):
-        """Compute cross-entropy plus L1 on the GTA weights (biases excluded)."""
+        """Compute cross-entropy and L1 on the GTA weights (biases excluded)."""
         reg = sum(
             p.abs().sum()
             for module in (self.gta_embed, self.gta_attend)
             for name, p in module.named_parameters()
             if p.requires_grad and "bias" not in name
         )
-        return cross_entropy(logits, label) + self.reg_param * reg
+        return {"ce": cross_entropy(logits, label), "l1": self.reg_param * reg}
 
 
 class Flatten(nn.Module):

@@ -8,6 +8,7 @@ BIB lists the papers that used it.
 import math
 import torch
 from torch import nn
+from torch.nn.functional import cross_entropy
 
 
 BIB = """
@@ -35,6 +36,7 @@ class meanTransformer(nn.Module):
     """
 
     INPUTS = ("timeseries",)
+    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 0.002}
 
     def __init__(self,
@@ -82,6 +84,10 @@ class meanTransformer(nn.Module):
         logits = self.clf(tf_output)
 
         return logits
+
+    def criterion(self, logits, label):
+        """Compute cross-entropy on the logits."""
+        return cross_entropy(logits, label)
 
 
 class PositionalEncoding(nn.Module):

@@ -37,6 +37,7 @@ class DICE(nn.Module):
     """
 
     INPUTS = ("timeseries",)
+    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 2e-4}  # the paper also used ReduceLROnPlateau (patience 4, factor 0.5)
     # DDP option: some parameters get no gradient (only the attention's weights are used,
     # not its outputs), so DDP must not wait for them
@@ -227,11 +228,11 @@ class DICE(nn.Module):
         return logits
 
     def criterion(self, logits, label):
-        """Compute cross-entropy + L1 on the global temporal attention weights (biases excluded)."""
+        """Compute cross-entropy and L1 on the global temporal attention weights (no biases)."""
         reg = sum(
             p.abs().sum()
             for module in (self.gta_embed, self.gta_attend)
             for name, p in module.named_parameters()
             if "bias" not in name
         )
-        return cross_entropy(logits, label) + self.reg_param * reg
+        return {"ce": cross_entropy(logits, label), "l1": self.reg_param * reg}

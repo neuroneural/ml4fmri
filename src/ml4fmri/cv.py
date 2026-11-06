@@ -20,7 +20,6 @@ from accelerate.utils import set_seed
 from scipy.special import softmax
 from sklearn.metrics import log_loss
 from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
-from torch.nn.functional import cross_entropy
 from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, OneCycleLR, SequentialLR
 
 from .data import make_loader
@@ -175,8 +174,10 @@ def fit_fold(
     net = model_cls(next(iter(inputs.values())).shape[-1], n_classes, **settings["model"])
     trainer = Trainer(
         net, loader("train", shuffle=True), loader("valid"),
+        inputs=model_cls.INPUTS,
+        outputs=model_cls.OUTPUTS,
         optimizer=torch.optim.Adam(net.parameters(), **settings["optimizer"]),
-        loss=getattr(net, "criterion", None) or Metric(cross_entropy, ["logits", "label"]),
+        loss=net.criterion,
         metrics={"classification": Metric(classification, mode="gather")},
         epochs=settings["epochs"],
         patience=settings["patience"],
@@ -187,7 +188,7 @@ def fit_fold(
         save_last=keep_checkpoints,
         verbose=verbose,
         config={
-            "model": model_cls.__name__,
+            "model_class": model_cls.__name__,
             "params": params,
             "seed": seed,
             **{k: v for k, v in settings.items() if k != "scheduler_fn"},
@@ -208,10 +209,10 @@ def fit_fold(
         for metric, best in report["bests"].items():
             if best["epoch"] is None:  # the valid metric was never finite: no checkpoint to test
                 continue
-            scores = trainer.evaluate(test_loader, selection=metric)
-            out = trainer.predict(test_loader, selection=metric, keep=["logits", "label"])
-            probs = softmax(out["logits"].astype(np.float64), axis=1)
-            scores.update(confusion_counts(probs.argmax(1), out["label"], n_classes))
+            values = trainer.predict(test_loader, selection=metric)
+            scores = trainer.evaluate(values)
+            probs = softmax(values["logits"].astype(np.float64), axis=1)
+            scores.update(confusion_counts(probs.argmax(1), values["label"], n_classes))
             valid = {k: v for k, v in best["row"].items() if k.startswith("valid_")}
             result["tests"].append({
                 "selection": metric,
@@ -220,7 +221,7 @@ def fit_fold(
                 **valid,
                 **{f"test_{k}": v for k, v in scores.items()},
             })
-            rows = _prediction_rows(metric, out["index"], out["label"], probs)
+            rows = _prediction_rows(metric, values["index"], values["label"], probs)
             result["predictions"].append(rows)
 
     # clean up once all processes are done: checkpoints (unless kept) and the temporary logdir

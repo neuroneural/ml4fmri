@@ -7,6 +7,7 @@ Works with FNC data.
 
 from torch.nn import functional as F
 from torch import nn
+from torch.nn.functional import cross_entropy
 import torch
 
 
@@ -38,6 +39,7 @@ class BrainNetCNN(nn.Module):
     """
 
     INPUTS = ("fnc",)
+    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 1e-4, "weight_decay": 1e-4}
     def __init__(self,
                  input_size: int,
@@ -68,6 +70,10 @@ class BrainNetCNN(nn.Module):
         logits = F.leaky_relu(self.dense3(out), negative_slope=0.33)
 
         return logits
+
+    def criterion(self, logits, label):
+        """Compute cross-entropy on the logits."""
+        return cross_entropy(logits, label)
 
 
 class E2EBlock(torch.nn.Module):

@@ -4,17 +4,18 @@ meanMLP: an MLP applied at every time point, with the logits averaged over time.
 It is also the template for model modules, which hold:
     - BIB: the paper's BibTeX
     - INPUTS: names of the inputs forward() takes, in order: "timeseries", "fnc" (see ml4fmri.data)
-    - OUTPUTS: names of what forward() returns, only when it's more than ("logits",)
+    - OUTPUTS: names of what forward() returns, e.g. ("logits",)
     - OPTIMIZER: the paper's Adam settings
     - __init__(input_size, output_size, **hyperparameters), defaults from the paper
     - forward(*inputs) -> logits, or a tuple named by OUTPUTS when the loss needs more
-    - criterion(...) -> loss, with arguments named like outputs and batch fields (logits,
-      label), only where cross-entropy isn't the loss
+    - criterion(...) -> the loss, or a dict of its terms, with arguments named like outputs
+      and batch fields (logits, label)
     - DDP: DistributedDataParallel options, only for models with parameters outside the loss
 """
 
 import torch
 from torch import nn
+from torch.nn.functional import cross_entropy
 
 BIB = """
 @article{meanMLP,
@@ -38,6 +39,7 @@ class meanMLP(nn.Module):
     """
 
     INPUTS = ("timeseries",)
+    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 0.005}
 
     def __init__(
@@ -58,3 +60,7 @@ class meanMLP(nn.Module):
 
     def forward(self, x: torch.Tensor):
         return self.mlp(x).mean(1)
+
+    def criterion(self, logits, label):
+        """Compute cross-entropy on the logits."""
+        return cross_entropy(logits, label)

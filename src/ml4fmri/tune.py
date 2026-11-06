@@ -264,7 +264,7 @@ def _value(spec, u):
         value = math.exp(math.log(low) + u * (math.log(high) - math.log(low)))
     else:
         value = low + u * (high - low)
-    return int(round(value)) if spec["type"] == "int" else value
+    return int(round(value)) if spec["type"] == "int" else float(value)
 
 
 def _sample(space, n, sampler, seed):
