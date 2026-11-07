@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="610" viewBox="0 0 840 610" role="img"
+             aria-label="fit() starts by placing the model, optimizer and loaders on the GPUs and writing config.yaml. Each epoch then runs a train pass and, optionally, the validation passes; combines results across GPUs; saves the weights of any new best epoch; logs the epoch to epochs.csv and log.txt; and, optionally, stops early after patience epochs without a new best. At the end it writes summary.json and returns the report." xmlns:c2pa="http://c2pa.org/manifest"><metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYToyYjY4ZWFlNC0yYjUyLTQxN2YtODU2ZC1lZWJjY2ZkNGY5NzgAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaJgVgSoB2jHGLyyqZFy60pMAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDoyODE3MWMzZi03MDA5LTQxNmYtOTM0OS0xYTRjMDU2MDg0YmNscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoN6Vbf6NqvWJ3sfHESNja0wAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFgghCSR+76QaYD4i4iPeABl3lY9MXYcNU9LwOMjDRSINVWkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaBq1YBKiv2lRLuiNFZ0LUwIAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIFOqfBKsOS8wyAw2J4s3+cjnk2otPS0Ua8266mu6GY7hZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GQJVZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjJiNjhlYWU0LTJiNTItNDE3Zi04NTZkLWVlYmNjZmQ0Zjk3OC9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOmUyZmRmY2E1LWZmNmQtNDAwZC04ODIzLWUzN2JmOGY2YWIwZHJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCCEJJH7vpBpgPiLiI94AGXeVj0xdhw1T0vA4yMNFIg1VaJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggUPqv3j91OIFtUiJzCnzG6zpZXlslPCZy0/O7s0VLJR2iY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggOZTXDDUSNzdthrGyJ/qBxepBH8TvL4qqUSLs2fC2KMB0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQC6GJJ4AwZe1BizjaNdHeGt8Mvmy1Pnki1zf5cBGsvRtO7lKR99t5rPOBVfBc+CYGqJhFrMPMlbct8LN2A3koWY=</c2pa:manifest></metadata>
+  <style>
+    svg {
+      --bg: #F2F4F5; --panel: #FFFFFF; --fg: #15202A; --muted: #586672; --line: #C7D0D6;
+      --accent: #C2410C; --accent-soft: #FCE9DF; --code-bg: #E7ECEF;
+      --sans: "IBM Plex Sans", -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+      --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--muted);
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0E1418; --panel: #151D23; --fg: #E3E8EC; --muted: #93A0AA; --line: #2B3842;
+        --accent: #FF7A45; --accent-soft: #3A2016; --code-bg: #1A242B;
+      }
+    }
+    .bg { fill: var(--bg); }
+    .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.25; }
+    .soft { fill: var(--bg); stroke: var(--line); stroke-width: 1.25; }
+    .row-acc { fill: var(--accent-soft); }
+    .rule { stroke: var(--line); stroke-width: 1; }
+    .t { fill: var(--fg); font-family: var(--sans); font-size: 13.5px; font-weight: 600; }
+    .s { fill: var(--muted); font-family: var(--sans); font-size: 12px; }
+    .m { fill: var(--fg); font-family: var(--mono); font-size: 12.5px; }
+    .ms { fill: var(--muted); font-family: var(--mono); font-size: 11.5px; }
+    .acc { fill: var(--accent); }
+    .code { fill: var(--fg); font-family: var(--mono); font-size: 11.5px; }
+    .arrow { stroke: currentColor; stroke-width: 1.5; fill: none; }
+    .arrow.hot { stroke: var(--accent); }
+    .dash { stroke-dasharray: 4 4; }
+    .head-hot { fill: var(--accent); }
+    .num { fill: var(--panel); }
+    .num-ring { fill: var(--fg); }
+    .tag { fill: var(--code-bg); stroke: var(--line); stroke-width: 1; }
+  </style>
+  <rect class="bg" width="840" height="610" rx="12"/>
+          <defs>
+            <marker id="f2-head" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0L10 5L0 10z" fill="currentColor"/>
+            </marker>
+            <marker id="f2-head-hot" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path class="head-hot" d="M0 0L10 5L0 10z"/>
+            </marker>
+          </defs>
+
+          <text class="ms" x="680" y="14" text-anchor="middle">run folder (logdir)</text>
+
+          <!-- start -->
+          <rect class="soft" x="60" y="16" width="420" height="56" rx="10"/>
+          <text class="t" x="80" y="40">fit() starts</text>
+          <text class="s" x="80" y="59">put model, optimizer and loaders on the GPU(s)</text>
+          <path class="arrow dash" d="M480 44H558" marker-end="url(#f2-head)"/>
+          <text class="ms" x="519" y="38" text-anchor="middle">writes</text>
+          <rect class="tag" x="560" y="29" width="240" height="30" rx="6"/>
+          <text class="m" x="576" y="49">config.yaml</text>
+          <path class="arrow" d="M270 72V94" marker-end="url(#f2-head)"/>
+
+          <!-- 1: train pass -->
+          <rect class="box" x="60" y="96" width="420" height="56" rx="10"/>
+          <circle class="num-ring" cx="84" cy="124" r="11"/>
+          <text class="num" x="84" y="128" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="12">1</text>
+          <text class="t" x="106" y="120">train pass</text>
+          <text class="s" x="106" y="139">batches → model → loss → backward → optimizer step</text>
+          <path class="arrow" d="M270 152V166" marker-end="url(#f2-head)"/>
+
+          <!-- 2: validation passes, when valid loaders are given -->
+          <rect class="box dash" x="60" y="168" width="420" height="56" rx="10"/>
+          <circle class="num-ring" cx="84" cy="196" r="11"/>
+          <text class="num" x="84" y="200" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="12">2</text>
+          <text class="t" x="106" y="192">validation passes</text>
+          <text class="ms acc" x="464" y="192" text-anchor="end">optional</text>
+          <text class="s" x="106" y="211">the same for each valid loader, without backward</text>
+          <path class="arrow" d="M270 224V238" marker-end="url(#f2-head)"/>
+
+          <!-- 3: combine across GPUs -->
+          <rect class="box" x="60" y="240" width="420" height="56" rx="10"/>
+          <circle class="num-ring" cx="84" cy="268" r="11"/>
+          <text class="num" x="84" y="272" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="12">3</text>
+          <text class="t" x="106" y="264">combine across GPUs</text>
+          <text class="s" x="106" y="283">add up loss sums and metric states from every process</text>
+          <path class="arrow" d="M270 296V310" marker-end="url(#f2-head)"/>
+
+          <!-- 4: best epochs -->
+          <rect class="box" x="60" y="312" width="420" height="56" rx="10"/>
+          <circle class="num-ring" cx="84" cy="340" r="11"/>
+          <text class="num" x="84" y="344" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="12">4</text>
+          <text class="t" x="106" y="336">best epochs</text>
+          <text class="s" x="106" y="355">a new best for any selection saves its weights</text>
+          <path class="arrow dash" d="M480 340H558" marker-end="url(#f2-head)"/>
+          <text class="ms" x="519" y="334" text-anchor="middle">writes</text>
+          <rect class="tag" x="560" y="325" width="240" height="30" rx="6"/>
+          <text class="m" x="576" y="345">checkpoints/best_*.pt</text>
+          <path class="arrow" d="M270 368V382" marker-end="url(#f2-head)"/>
+
+          <!-- 5: log the epoch -->
+          <rect class="box" x="60" y="384" width="420" height="56" rx="10"/>
+          <circle class="num-ring" cx="84" cy="412" r="11"/>
+          <text class="num" x="84" y="416" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="12">5</text>
+          <text class="t" x="106" y="408">log the epoch</text>
+          <text class="s" x="106" y="427">losses and metrics per set, lr, seconds, memory</text>
+          <path class="arrow dash" d="M480 412H558" marker-end="url(#f2-head)"/>
+          <text class="ms" x="519" y="406" text-anchor="middle">writes</text>
+          <rect class="tag" x="560" y="397" width="240" height="30" rx="6"/>
+          <text class="m" x="576" y="417">epochs.csv, log.txt</text>
+          <path class="arrow" d="M270 440V454" marker-end="url(#f2-head)"/>
+
+          <!-- 6: early stop, when patience is set -->
+          <rect class="box dash" x="60" y="456" width="420" height="56" rx="10"/>
+          <circle class="num-ring" cx="84" cy="484" r="11"/>
+          <text class="num" x="84" y="488" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="12">6</text>
+          <text class="t" x="106" y="480">early stop</text>
+          <text class="ms acc" x="464" y="480" text-anchor="end">optional</text>
+          <text class="s" x="106" y="499">stop after <tspan class="code">patience</tspan> epochs with no new best</text>
+
+          <!-- the epoch loop -->
+          <path class="arrow hot" d="M60 484H34V124H58" marker-end="url(#f2-head-hot)"/>
+          <text class="ms acc" x="24" y="304" text-anchor="middle" transform="rotate(-90 24 304)">next epoch</text>
+
+          <!-- end -->
+          <path class="arrow" d="M270 512V534" marker-end="url(#f2-head)"/>
+          <text class="ms" x="282" y="527">after the last epoch or an early stop</text>
+          <rect class="soft" x="60" y="536" width="420" height="56" rx="10"/>
+          <text class="t" x="80" y="560">fit() ends</text>
+          <text class="s" x="80" y="579">finish writing files and return the best-epoch report</text>
+          <path class="arrow dash" d="M480 564H558" marker-end="url(#f2-head)"/>
+          <text class="ms" x="519" y="558" text-anchor="middle">writes</text>
+          <rect class="tag" x="560" y="549" width="240" height="30" rx="6"/>
+          <text class="m" x="576" y="569">summary.json</text>
+        </svg>
