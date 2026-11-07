@@ -26,7 +26,7 @@ def corrcoef(x, eps=1e-8):
 
 
 def make_inputs(data, names):
-    """Build model inputs by name (a model's INPUTS), as {name: array}."""
+    """Build model inputs by name (the fields a model's forward takes), as {name: array}."""
     builders = {"timeseries": zscore, "fnc": corrcoef}
     unknown = [name for name in names if name not in builders]
     if unknown:

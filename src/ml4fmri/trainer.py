@@ -24,24 +24,20 @@ class Trainer:
     One training run on objects built outside: model, loaders, optimizer, loss and metrics.
 
     Batches are dicts of named tensors, with "index" being the dataset row. The model takes
-    the fields named by `inputs`, in order, and what it returns gets the names in `outputs`
-    (a tuple in that order, or a dict with these keys). The outputs join the batch:
-        batch.update(zip(outputs, model(*[batch[name] for name in inputs])))
-    and the loss and metrics take their inputs from it by name.
+    the fields named by its forward's arguments, e.g. forward(self, timeseries), and returns
+    a dict of named outputs, e.g. {"logits": ...}, which join the batch:
+        batch.update(model(*[batch[name] for name in forward's argument names]))
+    The loss and metrics then take their inputs from the batch by argument name.
 
     Args
     ----
     model : torch.nn.Module
-        Model to train (still on CPU).
+        Model to train (still on CPU); forward takes batch fields by name, returns a dict.
     train_loader : DataLoader
         Main training loader.
     valid_loaders : DataLoader or {name: DataLoader}, optional
         A single loader named "valid", or a dict of valid loaders; 
         each set logs `<name>_loss`, `<name>_<metric>`.
-    inputs : tuple of str
-        Names of the batch fields the model takes, in order, e.g. a model module's INPUTS.
-    outputs : tuple of str
-        Names of what the model returns, e.g. a model module's OUTPUTS.
     optimizer : torch.optim.Optimizer
         Optimizer built on model.parameters().
     loss : callable
@@ -85,8 +81,6 @@ class Trainer:
         train_loader,
         valid_loaders=None,
         *,
-        inputs,
-        outputs,
         optimizer,
         loss,
         epochs: int,
@@ -108,7 +102,9 @@ class Trainer:
         elif not isinstance(valid_loaders, dict):
             valid_loaders = {"valid": valid_loaders}
         self.loaders = {"train": train_loader, **valid_loaders}
-        self.inputs, self.outputs = tuple(inputs), tuple(outputs)
+        self.inputs = arg_names(model.forward)  # the batch fields forward() takes, by name
+        if not self.inputs:
+            raise ValueError("forward() needs named arguments: the batch fields it takes")
         self.optimizer = optimizer
         self.scheduler_fn = scheduler_fn
         self.loss, self.loss_inputs = loss, arg_names(loss)
@@ -149,8 +145,8 @@ class Trainer:
 
             # train, then score each validation set
             row = {"epoch": epoch, "lr": self.optimizer.param_groups[0]["lr"]}
-            for set_name, loader in self.loaders.items(): # TODO are you sure that train will be the first item here? just asking
-                scores = self._score_loader(loader, train=set_name == "train")
+            for set_name, loader in self.loaders.items():
+                scores = self._run_loader(loader, self.metrics, train=set_name == "train")
                 row.update({f"{set_name}_{key}": value for key, value in scores.items()})
             row["seconds"] = round(time.time() - start, 1)
             row.update(measure_resources(self.accelerator, self.monitor))
@@ -196,8 +192,7 @@ class Trainer:
         needed = {*self.loss_inputs, *(name for m in self.metrics.values() for name in m.inputs)}
         names = [*(keep or sorted(needed)), "index"]
         rows = Metric(lambda *arrays: dict(zip(names, arrays)), names, mode="gather")
-        self._run_pass(self._prepare_eval_loader(loader), {"rows": rows}, with_loss=False)
-        return rows.compute()
+        return self._run_loader(self._prepare_eval_loader(loader), {"rows": rows}, with_loss=False)
 
     def evaluate(self, values):
         """
@@ -271,15 +266,11 @@ class Trainer:
             except Exception as error:  # e.g. no nvidia-ml-py; never fail a run for it
                 self.log.line(f"GPU utilization and power not logged: {error}")
 
-    def _score_loader(self, loader, train=False): #TODO I think having this + _run_pass is nto a good organization, can we merge their functionality maybe? _run_pass function feels more important, can we leave it and call it _run_loader instead?
-        """Run one pass over a loader, training if `train`; return its loss and metrics."""
-        losses = self._run_pass(loader, self.metrics, train)
-        return collect_scores(self.metrics, losses)
-
-    def _run_pass(self, loader, metrics, train=False, with_loss=True):
+    def _run_loader(self, loader, metrics, train=False, with_loss=True):
         """
         Run the model over a prepared loader, training if `train`, and update `metrics` with
-        every batch. Return the loss and its terms, averaged over all samples and processes.
+        every batch. Return the loss (and its terms), averaged over all samples and processes,
+        and the metrics. predict() skips the loss, as its data may have no labels.
         """
         self.model.train(train)
         for metric in metrics.values():
@@ -289,17 +280,15 @@ class Trainer:
         for batch in loader:
             # run the model and add its named outputs to the batch, then compute the loss
             with torch.set_grad_enabled(train):
-                returned = self.model(*pick(batch, self.inputs, "the model"))
-                if not isinstance(returned, dict):
-                    returned = returned if isinstance(returned, tuple) else (returned,)
-                    returned = dict(zip(self.outputs, returned, strict=True))
-                if set(returned) != set(self.outputs):
-                    raise ValueError(f"the model returned {sorted(returned)}, not {self.outputs}")
-                if batch.keys() & returned.keys():
-                    raise ValueError(f"outputs {sorted(batch.keys() & returned.keys())} "
+                outputs = self.model(*pick(batch, self.inputs, "the model"))
+                if not isinstance(outputs, dict):
+                    raise TypeError(f"forward() must return a dict of named outputs, "
+                                    f"not {type(outputs).__name__}")
+                if batch.keys() & outputs.keys():
+                    raise ValueError(f"outputs {sorted(batch.keys() & outputs.keys())} "
                                      "have the names of batch fields")
-                batch.update(returned)
-                loss, logged = self._compute_loss(batch) if with_loss else (None, {}) # TODO when may we not want to have loss with_loss=false? trying to figure out if this part of logic is needed
+                batch.update(outputs)
+                loss, logged = self._compute_loss(batch) if with_loss else (None, {})
 
             # backward and steps when training
             if train:
@@ -309,8 +298,7 @@ class Trainer:
                     self.scheduler.step()
                 self.optimizer.zero_grad()
 
-            # add the batch to the loss sums and metrics; they stay on the device, so batches
-            # don't wait on CPU copies or other processes # TODO the second part is not clear, can we just say "detach the batch components and add them to the loss sums and metrics". is it part of where metrics are computed, or are we logging batch in the metrics for some reason?
+            # compute the loss and metrics using batched data with outputs
             batch = recursively_apply(torch.Tensor.detach, batch)
             if with_loss:
                 batch_size = len(pick(batch, ["index"], "the trainer")[0])
@@ -323,12 +311,16 @@ class Trainer:
         # combine the metrics and loss sums over processes
         for metric in metrics.values():
             metric.sync(self.accelerator)
-        if not with_loss:
-            return {}
-        loss_sums["n"] = torch.tensor(float(n_samples), device=self.accelerator.device)
-        loss_sums = self.accelerator.reduce(loss_sums, "sum")
-        n_samples = loss_sums.pop("n").item()
-        return {loss_name: (total_loss / n_samples).item() for loss_name, total_loss in loss_sums.items()}
+        losses = {}
+        if with_loss:
+            loss_sums["n"] = torch.tensor(float(n_samples), device=self.accelerator.device)
+            loss_sums = self.accelerator.reduce(loss_sums, "sum")
+            n_samples = loss_sums.pop("n").item()
+            losses = {
+                loss_name: (total_loss / n_samples).item()
+                for loss_name, total_loss in loss_sums.items()
+            }
+        return collect_scores(metrics, losses)
 
     def _compute_loss(self, batch):
         """Return the loss on a batch, and what to log of it: the total and each named term."""

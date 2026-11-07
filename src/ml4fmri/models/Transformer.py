@@ -43,8 +43,6 @@ class Transformer(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    INPUTS = ("timeseries",)
-    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 0.002}
 
     def __init__(self,
@@ -82,8 +80,8 @@ class Transformer(nn.Module):
             nn.Dropout(p=dropout), nn.Linear(hidden_size, output_size)
         )
 
-    def forward(self, x):
-        input_embed = self.input_embed(x)
+    def forward(self, timeseries):
+        input_embed = self.input_embed(timeseries)
         input_embed = self.pos_encoder(input_embed)
 
         tf_output = self.transformer(input_embed)
@@ -91,7 +89,7 @@ class Transformer(nn.Module):
 
         logits = self.clf(tf_output)
 
-        return logits
+        return {"logits": logits}
 
     def criterion(self, logits, label):
         """Compute cross-entropy on the logits."""

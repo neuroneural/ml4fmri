@@ -37,8 +37,6 @@ class FBNetGen(nn.Module):
     Output: logits [batch_size, n_classes], learned graphs [batch_size, nodes, nodes]
     """
 
-    INPUTS = ("timeseries", "fnc")
-    OUTPUTS = ("logits", "graph")
     OPTIMIZER = {"lr": 1e-4, "weight_decay": 1e-4}
     def __init__(
         self,
@@ -111,20 +109,20 @@ class FBNetGen(nn.Module):
             n_classes=model_cfg.output_size,
         )
 
-    def forward(self, time_series, node_feature):
+    def forward(self, timeseries, fnc):
         """
         Args:
-            time_series: fMRI time series, shape (B, T, D)
-            node_feature: FNC matrices derived from time series, shape (B, D, D)
+            timeseries: fMRI time series, shape (B, T, D)
+            fnc: FNC matrices derived from time series, shape (B, D, D)
         """
-        time_series = time_series.transpose(1, 2)
+        time_series = timeseries.transpose(1, 2)
 
         x = self.extract(time_series)
         x = softmax(x, dim=-1)
         m = self.emb2graph(x)
 
-        logits = self.predictor(m, node_feature)
-        return logits, m
+        logits = self.predictor(m, fnc)
+        return {"logits": logits, "graph": m}
 
 
 class FBNetGenLoss:

@@ -42,8 +42,6 @@ class BolT(nn.Module):
     Output: logits [batch_size, n_classes], cls tokens [batch_size, windows, dim].
     """
 
-    INPUTS = ("timeseries",)
-    OUTPUTS = ("logits", "cls")
     OPTIMIZER = {"lr": 2e-4}  # the paper also used OneCycleLR (2e-5 to 4e-4)
 
     def __init__(
@@ -119,8 +117,8 @@ class BolT(nn.Module):
         # Initialize CLS token (simple normal, as in the original)
         torch.nn.init.normal_(self.clsToken, std=1.0)
 
-    def forward(self, x):
-        # x: [B, T, C]
+    def forward(self, timeseries):
+        x = timeseries  # [B, T, C]
         B, T, _ = x.shape
         nW = (T - self.window_size) // self.shiftSize + 1
         cls = self.clsToken.expand(B, nW, -1)
@@ -130,7 +128,7 @@ class BolT(nn.Module):
 
         cls = self.encoder_postNorm(cls)
         logits = self.classifierHead(cls.mean(dim=1))
-        return logits, cls
+        return {"logits": logits, "cls": cls}
 
     def criterion(self, logits, cls, label):
         """Compute cross-entropy and the consistency loss of CLS tokens across windows."""

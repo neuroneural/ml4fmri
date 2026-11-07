@@ -54,8 +54,6 @@ class meanLSTM(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    INPUTS = ("timeseries",)
-    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 4e-5}
 
     def __init__(
@@ -96,14 +94,14 @@ class meanLSTM(nn.Module):
             ),
         )
 
-    def forward(self, x):
-        lstm_output, _ = self.lstm(x)
+    def forward(self, timeseries):
+        lstm_output, _ = self.lstm(timeseries)
 
         lstm_output = torch.mean(lstm_output, dim=1)
 
         logits = self.fc(lstm_output)
 
-        return logits
+        return {"logits": logits}
 
     def criterion(self, logits, label):
         """Compute cross-entropy on the logits."""

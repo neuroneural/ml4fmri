@@ -49,8 +49,6 @@ class LSTM(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    INPUTS = ("timeseries",)
-    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 4e-5}
 
     def __init__(
@@ -94,8 +92,8 @@ class LSTM(nn.Module):
             ),
         )
 
-    def forward(self, x):
-        lstm_output, _ = self.lstm(x)
+    def forward(self, timeseries):
+        lstm_output, _ = self.lstm(timeseries)
 
         if self.bidirectional:
             out_forward = lstm_output[:, -1, : self.hidden_size]
@@ -106,7 +104,7 @@ class LSTM(nn.Module):
 
         logits = self.fc(lstm_output)
 
-        return logits
+        return {"logits": logits}
 
     def criterion(self, logits, label):
         """Compute cross-entropy on the logits."""

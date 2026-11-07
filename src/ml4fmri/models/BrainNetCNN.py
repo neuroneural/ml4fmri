@@ -38,8 +38,6 @@ class BrainNetCNN(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    INPUTS = ("fnc",)
-    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 1e-4, "weight_decay": 1e-4}
     def __init__(self,
                  input_size: int,
@@ -58,8 +56,8 @@ class BrainNetCNN(nn.Module):
         self.dense2 = torch.nn.Linear(128, 30)
         self.dense3 = torch.nn.Linear(30, output_size)
 
-    def forward(self, node_feature: torch.tensor):
-        node_feature = node_feature.unsqueeze(dim=1)
+    def forward(self, fnc: torch.Tensor):
+        node_feature = fnc.unsqueeze(dim=1)
         out = F.leaky_relu(self.e2econv1(node_feature), negative_slope=0.33)
         out = F.leaky_relu(self.e2econv2(out), negative_slope=0.33)
         out = F.leaky_relu(self.E2N(out), negative_slope=0.33)
@@ -69,7 +67,7 @@ class BrainNetCNN(nn.Module):
         out = F.dropout(F.leaky_relu(self.dense2(out), negative_slope=0.33), p=0.5)
         logits = F.leaky_relu(self.dense3(out), negative_slope=0.33)
 
-        return logits
+        return {"logits": logits}
 
     def criterion(self, logits, label):
         """Compute cross-entropy on the logits."""

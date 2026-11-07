@@ -57,7 +57,7 @@ from matplotlib.ticker import MaxNLocator
 
 from .cv import fit_fold, make_splits, run_jobs
 from .data import make_inputs
-from .models import MODELS as REGISTRY, cite
+from .models import MODELS as REGISTRY, cite, input_names
 
 logging.basicConfig(
     format="%(name)s %(levelname)s: %(message)s",
@@ -228,8 +228,8 @@ def cvbench(
     # rough check; it doesn't guarantee that the models will work yet, but it's a start for debugging
     for model_class in custom_models_list:
         assert isinstance(model_class, type), f"Custom model '{model_class}' is not a class"
-        assert hasattr(model_class, "INPUTS") and hasattr(model_class, "OUTPUTS"), \
-            f"Custom model '{model_class}' needs INPUTS, OUTPUTS and a criterion; " \
+        assert hasattr(model_class, "forward") and hasattr(model_class, "criterion"), \
+            f"Custom model '{model_class}' needs forward() and criterion(); " \
             "see ml4fmri.models.meanMLP for the model contract"
         if model_class.__name__ in chosen_model_dict:
             LOGGER.warning(
@@ -315,7 +315,7 @@ def cvbench(
     _write_meta(meta, out_dir if write else None)
 
     # build each input once (timeseries, fnc), shared by the models that use it
-    names = sorted({name for model in final_model_dict.values() for name in model.INPUTS})
+    names = sorted({name for model in final_model_dict.values() for name in input_names(model)})
     inputs = make_inputs(data, names)
 
     # run one job per (model, fold): here, or in one worker per GPU
@@ -395,7 +395,7 @@ def _run_job(job, models, inputs, labels, splits, params, n_classes, init_seed, 
     if out_dir is not None:
         logdir = os.path.join(out_dir, "runs", name, f"fold_{fold_idx:02d}")
     return fit_fold(
-        model, {name: inputs[name] for name in model.INPUTS}, labels, splits[fold_idx],
+        model, {name: inputs[name] for name in input_names(model)}, labels, splits[fold_idx],
         params=params.get(name, {}) if per_model else params,
         n_classes=n_classes, logdir=logdir, selection=selection, seed=init_seed + fold_idx,
         keep_checkpoints=keep, **trainer_kwargs,

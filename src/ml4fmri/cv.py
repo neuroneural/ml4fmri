@@ -174,8 +174,6 @@ def fit_fold(
     net = model_cls(next(iter(inputs.values())).shape[-1], n_classes, **settings["model"])
     trainer = Trainer(
         net, loader("train", shuffle=True), loader("valid"),
-        inputs=model_cls.INPUTS,
-        outputs=model_cls.OUTPUTS,
         optimizer=torch.optim.Adam(net.parameters(), **settings["optimizer"]),
         loss=net.criterion,
         metrics={"classification": Metric(classification, mode="gather")},

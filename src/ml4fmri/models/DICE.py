@@ -36,8 +36,6 @@ class DICE(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    INPUTS = ("timeseries",)
-    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 2e-4}  # the paper also used ReduceLROnPlateau (patience 4, factor 0.5)
     # DDP option: some parameters get no gradient (only the attention's weights are used,
     # not its outputs), so DDP must not wait for them
@@ -186,11 +184,11 @@ class DICE(nn.Module):
 
         return attn_output, attn_output_weights
 
-    def forward(self, x):
-        B, T, C = x.shape  # [batch_size, time_length, input_feature_size]
+    def forward(self, timeseries):
+        B, T, C = timeseries.shape  # [batch_size, time_length, input_feature_size]
 
         # 1. pass input to LSTM; treat each channel as an independent single-feature time series
-        x = x.permute(0, 2, 1)  # x.shape: [batch_size; input_feature_size; time_length]
+        x = timeseries.permute(0, 2, 1)  # x.shape: [batch_size; input_feature_size; time_length]
         x = x.reshape(B * C, T, 1)  # x.shape: [batch_size * n_channels; time_length; 1]
         ##########################
         lstm_output, _ = self.lstm(x)
@@ -225,7 +223,7 @@ class DICE(nn.Module):
         logits = self.clf(FC)
         # logits.shape: [batch_size; n_classes]
 
-        return logits
+        return {"logits": logits}
 
     def criterion(self, logits, label):
         """Compute cross-entropy and L1 on the global temporal attention weights (no biases)."""

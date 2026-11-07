@@ -3,6 +3,8 @@ LR model module.
 
 Logistic regression on the lower triangle of FNC matrices, with scikit-learn. It is fit
 directly, not by the Trainer: cvbench merges the training and validation sets for it.
+
+# TODO ignore LR model for now, it's too different from the rest of them, should make things simpler for now. Use it only for solving ties on design decisions that are the same for other architectures but may make integrating skLeanrs LR (not necessarily in this implementation) easier 
 """
 
 import numpy as np
@@ -28,8 +30,6 @@ class LR:
     """
     FNC model: [batch_size, input_feature_size, input_feature_size] -> class probabilities.
     """
-
-    INPUTS = ("fnc",)
 
     def __init__(self, input_size: int, output_size: int, **kwargs):
         """Pass kwargs to sklearn's LogisticRegression (max_iter defaults to 1000 here)."""

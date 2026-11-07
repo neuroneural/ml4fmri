@@ -37,7 +37,7 @@ from scipy.stats import qmc
 
 from .cv import fit_fold, make_splits, run_jobs
 from .data import make_inputs
-from .models import MODELS
+from .models import MODELS, input_names
 
 FIT_COLUMNS = ["score", "epoch", "epochs_run", "n_params", "minutes"]
 
@@ -124,7 +124,7 @@ def tune(
     # run (trial, fold) fits; each result goes to tuning_folds.csv as it finishes
     shared = {
         "model": model_cls,
-        "inputs": make_inputs(np.asarray(data), model_cls.INPUTS),
+        "inputs": make_inputs(np.asarray(data), input_names(model_cls)),
         "labels": labels,
         "splits": splits,
         "fixed": dict(fixed or {}),

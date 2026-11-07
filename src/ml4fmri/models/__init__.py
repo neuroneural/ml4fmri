@@ -1,6 +1,6 @@
 """
 Models of the ml4fmri package. Each module holds its paper's BibTeX as BIB;
-cite() merges them.
+cite() merges them. input_names() lists the batch fields a model takes.
 """
 
 import re
@@ -19,6 +19,7 @@ from .BrainNetCNN import BrainNetCNN
 from .FBNetGen import FBNetGen
 from .BNT import BNT
 from .LR import LR
+from ..utils import arg_names
 
 MODELS = {
     model.__name__: model
@@ -27,6 +28,12 @@ MODELS = {
         BrainNetCNN, FBNetGen, BNT, LR,
     )
 }
+
+
+def input_names(model_cls):
+    """List the batch fields a model class takes: its forward's arguments (LR: predict_proba's)."""
+    method = getattr(model_cls, "forward", None) or model_cls.predict_proba
+    return arg_names(method)[1:]  # without self
 
 
 def cite(*models):

@@ -37,8 +37,6 @@ class BNT(nn.Module):
     Original implementation: https://github.com/Wayfear/BrainNetworkTransformer
     """
 
-    INPUTS = ("fnc",)
-    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 1e-4, "weight_decay": 1e-4}
     def __init__(
         self,
@@ -155,12 +153,9 @@ class BNT(nn.Module):
                 loss_all += decs[index].loss(assignment)
         return loss_all
 
-    def forward(self, node_feature: torch.tensor):
-        (
-            bz,
-            _,
-            _,
-        ) = node_feature.shape
+    def forward(self, fnc: torch.Tensor):
+        node_feature = fnc
+        bz = node_feature.shape[0]
 
         if self.pos_encoding == "identity":
             pos_emb = self.node_identity.expand(bz, *self.node_identity.shape)
@@ -177,7 +172,7 @@ class BNT(nn.Module):
         node_feature = node_feature.reshape((bz, -1))
 
         logits = self.fc(node_feature)
-        return logits
+        return {"logits": logits}
 
     def criterion(self, logits, label):
         """Compute cross-entropy on the logits."""

@@ -3,11 +3,10 @@ meanMLP: an MLP applied at every time point, with the logits averaged over time.
 
 It is also the template for model modules, which hold:
     - BIB: the paper's BibTeX
-    - INPUTS: names of the inputs forward() takes, in order: "timeseries", "fnc" (see ml4fmri.data)
-    - OUTPUTS: names of what forward() returns, e.g. ("logits",)
     - OPTIMIZER: the paper's Adam settings
     - __init__(input_size, output_size, **hyperparameters), defaults from the paper
-    - forward(*inputs) -> logits, or a tuple named by OUTPUTS when the loss needs more
+    - forward(timeseries and/or fnc) -> {"logits": ..., plus what the loss needs}: argument
+      names are batch fields (see ml4fmri.data), and the returned keys join the batch
     - criterion(...) -> the loss, or a dict of its terms, with arguments named like outputs
       and batch fields (logits, label)
     - DDP: DistributedDataParallel options, only for models with parameters outside the loss
@@ -38,8 +37,6 @@ class meanMLP(nn.Module):
     https://doi.org/10.1016/j.neuroimage.2024.120909
     """
 
-    INPUTS = ("timeseries",)
-    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 0.005}
 
     def __init__(
@@ -58,8 +55,8 @@ class meanMLP(nn.Module):
             nn.Linear(hidden_size, output_size),
         )
 
-    def forward(self, x: torch.Tensor):
-        return self.mlp(x).mean(1)
+    def forward(self, timeseries: torch.Tensor):
+        return {"logits": self.mlp(timeseries).mean(1)}
 
     def criterion(self, logits, label):
         """Compute cross-entropy on the logits."""

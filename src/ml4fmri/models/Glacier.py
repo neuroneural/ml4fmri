@@ -35,8 +35,6 @@ class Glacier(nn.Module):
     Output: logits [batch_size, n_classes].
     """
 
-    INPUTS = ("timeseries",)
-    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 2e-4}
     # DDP option: some parameters get no gradient (only the attention's weights are used,
     # not its outputs), so DDP must not wait for them
@@ -163,15 +161,15 @@ class Glacier(nn.Module):
         attn_output, attn_weights = self.multihead_attn(x, x, x, need_weights=True, average_attn_weights=True)
         return attn_output, attn_weights
 
-    def forward(self, input):
+    def forward(self, timeseries):
         """
-        input: [B, W, C]
+        timeseries: [B, W, C]
         """
-        B, W, C = input.shape
+        B, W, C = timeseries.shape
 
         # 1) Scalar -> embedding per ROI
         # [B, W, C] -> [B*C, W, 1] -> embed -> [B*C, W, E]
-        x = input.permute(0, 2, 1).contiguous().view(B * C, W, 1)
+        x = timeseries.permute(0, 2, 1).contiguous().view(B * C, W, 1)
         x = self.embedder(x)  # [B*C, W, E]
 
         # 2) Temporal transformer per ROI across time (batch_first)
@@ -199,7 +197,7 @@ class Glacier(nn.Module):
         FC_square = FC.view(B, C, C)                    # [B, C, C]
         logits = self.encoder(FC_square.unsqueeze(1))   # [B, output_size]
 
-        return logits
+        return {"logits": logits}
 
     def criterion(self, logits, label):
         """Compute cross-entropy and L1 on the GTA weights (biases excluded)."""

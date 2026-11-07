@@ -41,8 +41,6 @@ class MILC(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    INPUTS = ("timeseries",)
-    OUTPUTS = ("logits",)
     OPTIMIZER = {"lr": 2e-4, "eps": 1e-5}
 
     def __init__(
@@ -127,9 +125,9 @@ class MILC(nn.Module):
         attended = (x * weights.unsqueeze(-1)).sum(dim=1)
         return attended
 
-    def forward(self, x):
+    def forward(self, timeseries):
         # [batch_size, time, features] -> overlapping windows [batch_size, n_windows, features, window]
-        x = x.unfold(1, self.window_size, self.window_shift)
+        x = timeseries.unfold(1, self.window_size, self.window_shift)
         bs, nw, fs, ws = x.shape
 
         encoder_output = self.encoder(x.reshape(-1, fs, ws))
@@ -141,7 +139,7 @@ class MILC(nn.Module):
 
         logits = self.decoder(attention_output)
 
-        return logits
+        return {"logits": logits}
 
     def criterion(self, logits, label):
         """Compute cross-entropy and L1 on the LSTM and attention weights (biases excluded)."""
