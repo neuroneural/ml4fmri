@@ -15,12 +15,13 @@ from sklearn.metrics import (
     roc_auc_score, confusion_matrix,
 )
 
-from .utils import arg_names, name_of, pick
+from .utils import arg_names, pick
 
 
 class Metric:
     """
-    A class for metrics computed from named batch values: dataset fields and model outputs.
+    A metric of named batch values (dataset fields and model outputs): its function, the
+    names it takes, and how a pass combines it over batches and processes (its mode).
 
     Modes:
         "mean":   fn(*inputs) on each batch, as tensors; averaged over samples, batches and
@@ -31,7 +32,7 @@ class Metric:
                   batch, per_batch(*inputs) counts that batch (its unnormalized confusion
                   matrix); the counts are added up over batches and processes, and fn(total
                   counts) runs once per pass, as numpy. Exact like "gather", while keeping
-                  only the counts, not the outputs.
+                  only the counts, not the outputs. # TODO maybe it can be named differently, or not worth it? sum may aound off to the bigger idea reduce-gather-reduce
     fn returns a number, logged as `<set>_<name>`, or a dict of numbers, logged as
     `<set>_<key>` ("gather" and "sum" modes). `inputs` default to the names of fn's required
     arguments (per_batch's in "sum" mode).
@@ -39,7 +40,7 @@ class Metric:
     Example: Metric(miou, mode="sum", per_batch=confusion), with confusion(logits, mask)
     returning a [classes, classes] tensor of pixel counts and miou(counts) a number.
 
-    A pass calls reset(), update(batch) for each batch, sync(accelerator), then compute().
+    A Meter keeps the running values of metrics over a pass.
     """
 
     def __init__(self, fn, inputs=None, mode="mean", per_batch=None):
@@ -49,61 +50,91 @@ class Metric:
             raise ValueError("per_batch goes with mode='sum', and only with it")
         self.fn, self.mode, self.per_batch = fn, mode, per_batch
         self.inputs = list(inputs) if inputs is not None else arg_names(per_batch or fn)
+
+
+class Meter:
+    """
+    Running values of one pass for a set of metrics and the loss, in two stores:
+        - sums: the loss and "mean" values times batch size, and "sum" counts, added up
+          over batches and processes;
+        - rows: the fields "gather" metrics take, and `keep`, collected with "index".
+    A pass calls reset(), update(batch, losses) for each batch, sync(accelerator), then
+    compute(). After sync(), `rows` holds one numpy row per sample.
+    """
+
+    def __init__(self, metrics=None, keep=()):
+        self.metrics = metrics or {}
+        gathered = {name for m in self.metrics.values() if m.mode == "gather" for name in m.inputs}
+        self.kept = sorted({*gathered, *keep, "index"}) if gathered or keep else []
         self.reset()
 
     def reset(self):
-        """Clear the state, before a pass."""
-        self.state = [] if self.mode == "gather" else 0
+        """Clear the running values, before a pass."""
+        self.n_samples, self.losses, self.sums, self.rows = 0, {}, {}, []
 
-    def update(self, batch):
-        """Add a batch of named tensors, whose "index" gives the samples' dataset rows."""
-        inputs = pick(batch, self.inputs, f"metric {name_of(self.fn)}")
-        index = batch["index"]
-        if self.mode == "mean":
-            value = torch.as_tensor(self.fn(*inputs), dtype=torch.float32).to(index.device)
-            size = value.new_tensor(len(index))
-            self.state = self.state + torch.stack([value * size, size])
-        elif self.mode == "sum":
-            self.state = self.state + self.per_batch(*inputs)
-        else:
-            self.state.append({**dict(zip(self.inputs, inputs)), "index": index})
+    def update(self, batch, losses=None):
+        """Add a batch of named tensors, with "index", and the loss values computed on it."""
+        index = pick(batch, ["index"], "the meter")[0] # TODO explain in "pick" docstring what is user, bit confusing here that its the current meter.
+        self.n_samples += len(index)
+
+        # add up the loss and "mean" values, weighted by batch size, and "sum" counts
+        for key, value in (losses or {}).items():
+            self.losses[key] = self.losses.get(key, 0) + value.float() * len(index)
+        for name, metric in self.metrics.items():
+            if metric.mode == "gather":
+                continue
+            inputs = pick(batch, metric.inputs, f"metric {name}")
+            if metric.mode == "mean":
+                value = torch.as_tensor(metric.fn(*inputs), dtype=torch.float32)
+                value = value.to(index.device) * len(index)
+            else:
+                value = metric.per_batch(*inputs)
+            self.sums[name] = self.sums.get(name, 0) + value
+
+        # collect the fields to gather
+        if self.kept:
+            values = pick(batch, self.kept, "a gather metric (or predict's keep)")
+            self.rows.append(dict(zip(self.kept, values)))
 
     def sync(self, accelerator=None):
-        """Combine the state over processes (given an accelerator); gathered rows become numpy."""
-        if self.mode != "gather":
-            if accelerator is not None:
-                self.state = accelerator.reduce(self.state, "sum")
-            return
-        rows = concatenate(self.state)
+        """Combine the running values over processes (given an accelerator); rows become numpy."""
         if accelerator is not None:
-            # gather needs equal sizes, so each process pads its rows; padding gets index -1
+            n_samples = torch.tensor(float(self.n_samples), device=accelerator.device)
+            n_samples, self.losses, self.sums = accelerator.reduce(
+                [n_samples, self.losses, self.sums], "sum"
+            )
+            self.n_samples = n_samples.item()
+        if not self.rows:
+            return
+
+        # gather rows from all processes; gathering needs equal sizes, so each pads with index -1
+        rows = concatenate(self.rows)
+        if accelerator is not None:
             rows = accelerator.gather(accelerator.pad_across_processes(rows, pad_index=-1))
 
-        # keep one row per dataset index, dropping padding and repeated samples
+        # keep one row per sample, dropping padding and repeated samples
         index = rows["index"].cpu().numpy()
         _, first_rows = np.unique(index, return_index=True)
         first_rows = first_rows[index[first_rows] >= 0]
-        self.state = recursively_apply(lambda t: t.cpu().numpy()[first_rows], rows)
+        self.rows = recursively_apply(lambda t: t.cpu().numpy()[first_rows], rows)
 
     def compute(self):
-        """Return the metric of the synced state: a number, or a dict of them."""
-        if self.mode == "mean":
-            return (self.state[0] / self.state[1]).item()
-        if self.mode == "sum":
-            return self.fn(self.state.cpu().numpy())
-        return self.fn(*[self.state[name] for name in self.inputs])
+        """Return the scores: the loss values and "mean" metrics per sample, the others by fn."""
+        scores = {key: (total / self.n_samples).item() for key, total in self.losses.items()}
+        for name, metric in self.metrics.items():
+            if metric.mode == "mean":
+                value = (self.sums[name] / self.n_samples).item()
+            elif metric.mode == "sum":
+                value = metric.fn(self.sums[name].cpu().numpy())
+            else:
+                value = metric.fn(*[self.rows[key] for key in metric.inputs])
 
-
-def collect_scores(metrics, scores=None):
-    """Add each synced metric to `scores` (a new dict by default): numbers by name, dicts by key."""
-    scores = dict(scores or {})
-    for name, metric in metrics.items():
-        value = metric.compute()
-        for key, v in (value.items() if isinstance(value, dict) else [(name, value)]):
-            if key in scores:
-                raise ValueError(f"metric name {key!r} is used twice")
-            scores[key] = v
-    return scores
+            # numbers go by the metric's name, dicts by their keys
+            for key, v in (value.items() if isinstance(value, dict) else [(name, value)]):
+                if key in scores:
+                    raise ValueError(f"metric name {key!r} is used twice")
+                scores[key] = v
+        return scores
 
 
 def compute_metrics(y_prob, y_pred, y_true, compute_auc=True, compute_confusion=True):

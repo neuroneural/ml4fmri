@@ -34,10 +34,23 @@ def make_inputs(data, names):
     return {name: builders[name](data) for name in names}
 
 
-def make_loader(fields, batch_size=64, shuffle=False):
-    """Build a DataLoader of named batches, {name: tensor}, from same-length arrays."""
+def make_loader(fields, batch_size=64, shuffle=False, ids=None):
+    """
+    Build a DataLoader of named batches, {name: tensor}, from same-length arrays. Batches also
+    carry "index", each sample's position in the loader's dataset, and dataset.ids maps
+    positions to the samples' `ids` (any type; default: the positions themselves).
+    """
+    if "index" in fields:
+        raise ValueError("make_loader adds 'index' itself; pass the samples' ids as ids=") # TODO sure it's a good idea making it inxible here? do we need to have this index, is StackDataset creating it? and Im a bit los, why cv script passes something called idx to ids input?
     tensors = {}
     for name, x in fields.items():
         x = torch.as_tensor(np.asarray(x))
         tensors[name] = x.float() if x.is_floating_point() else x.long()
-    return DataLoader(StackDataset(**tensors), batch_size=batch_size, shuffle=shuffle)
+
+    # positions go into batches; the ids, of any type, stay with the dataset
+    n_samples = len(next(iter(tensors.values())))
+    dataset = StackDataset(**tensors, index=torch.arange(n_samples))
+    dataset.ids = np.arange(n_samples) if ids is None else np.asarray(ids)
+    if len(dataset.ids) != n_samples:
+        raise ValueError(f"{len(dataset.ids)} ids for {n_samples} samples")
+    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)

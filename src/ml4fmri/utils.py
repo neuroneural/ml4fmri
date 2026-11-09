@@ -17,11 +17,6 @@ from accelerate.utils import recursively_apply
 from omegaconf import OmegaConf
 
 
-def name_of(obj):
-    """Return a readable name for a function, method or object's class."""
-    return getattr(obj, "__qualname__", type(obj).__name__)
-
-
 def arg_names(fn):
     """List the names of a function's required positional arguments."""
     kinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)

@@ -162,11 +162,11 @@ def fit_fold(
             model_cls, settings, inputs["fnc"], labels, split, n_classes, selection, test, started
         )
 
-    # loader for a part of this fold (train, valid, test); batches carry dataset positions
+    # loader for a part of this fold (train, valid, test); its ids are dataset positions
     def loader(part, shuffle=False):
         idx = split[part]
-        fields = {name: x[idx] for name, x in inputs.items()} | {"label": labels[idx], "index": idx}
-        return make_loader(fields, settings["batch_size"], shuffle)
+        fields = {name: x[idx] for name, x in inputs.items()} | {"label": labels[idx]}
+        return make_loader(fields, settings["batch_size"], shuffle, ids=idx)
 
     # no logdir given: log to a temporary directory, deleted at the end (all processes use rank 0's)
     tmp = tempfile.mkdtemp(prefix="ml4fmri_") if logdir is None else None
@@ -219,7 +219,9 @@ def fit_fold(
                 **valid,
                 **{f"test_{k}": v for k, v in scores.items()},
             })
-            rows = _prediction_rows(metric, values["index"], values["label"], probs)
+            # "index" counts within the test part; its ids turn it into dataset positions # TODO make actionable comment, waht we do and why in 80% word budget
+            positions = test_loader.dataset.ids[values["index"]]
+            rows = _prediction_rows(metric, positions, values["label"], probs)
             result["predictions"].append(rows)
 
     # clean up once all processes are done: checkpoints (unless kept) and the temporary logdir

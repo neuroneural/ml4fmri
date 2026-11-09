@@ -15,7 +15,7 @@ from accelerate.utils import (
 )
 from omegaconf import OmegaConf
 
-from .metrics import Metric, collect_scores
+from .metrics import Meter
 from .utils import CheckpointWriter, GPUMonitor, RunLog, arg_names, measure_resources, pick
 
 
@@ -23,7 +23,8 @@ class Trainer:
     """
     One training run on objects built outside: model, loaders, optimizer, loss and metrics.
 
-    Batches are dicts of named tensors, with "index" being the dataset row. The model takes
+    Batches are dicts of named tensors, with "index" being the sample's position in its # TODO this description shoukld have a bit of an opening explaing what stage it covers and why (it handle batch, because we coded assumptions based on model signatures?)
+    loader's dataset (make_loader keeps the samples' ids as dataset.ids). The model takes
     the fields named by its forward's arguments, e.g. forward(self, timeseries), and returns
     a dict of named outputs, e.g. {"logits": ...}, which join the batch:
         batch.update(model(*[batch[name] for name in forward's argument names]))
@@ -44,6 +45,8 @@ class Trainer:
         Loss on each batch, taking its inputs by argument name, e.g. model.criterion(logits,
         label); backpropagated and logged as `<set>_loss`. It may return a dict of terms:
         their sum is backpropagated, and each one is logged too, as `<set>_loss_<term>`.
+        A plain torch loss needs a lambda naming the fields it takes, e.g.
+        lambda logits, label: F.cross_entropy(logits, label). # TODO help me understand, cold we add non-back-propagated terms to the output too? so that they got logge as is. e.g., it could be useful when I have to weight MSE in baclkprop, but log the original value of MSE.
     epochs : int
         Maximum number of epochs to run.
     logdir : str, optional
@@ -109,6 +112,7 @@ class Trainer:
         self.scheduler_fn = scheduler_fn
         self.loss, self.loss_inputs = loss, arg_names(loss)
         self.metrics = metrics or {}
+        self.meter = Meter(self.metrics)  # running values of a pass: metrics and the loss
 
         self.epochs = epochs
         # default selection: the first validation set's loss, or the last epoch without one
@@ -146,7 +150,7 @@ class Trainer:
             # train, then score each validation set
             row = {"epoch": epoch, "lr": self.optimizer.param_groups[0]["lr"]}
             for set_name, loader in self.loaders.items():
-                scores = self._run_loader(loader, self.metrics, train=set_name == "train")
+                scores = self._run_loader(loader, self.meter, train=set_name == "train")
                 row.update({f"{set_name}_{key}": value for key, value in scores.items()})
             row["seconds"] = round(time.time() - start, 1)
             row.update(measure_resources(self.accelerator, self.monitor))
@@ -182,17 +186,18 @@ class Trainer:
     def predict(self, loader, selection=None, keep=None):
         """
         Run the model on any loader and return named values, as {name: numpy array} with one
-        row per dataset index: the `keep` names, plus "index". By default, these are what the
-        loss and metrics take, so that evaluate() can score them. `selection` first loads that
-        selection's best checkpoint; otherwise the current weights are used. Under torchrun,
-        every process must call it, as they split the loader and gather the rows; in a single
-        process (e.g. a notebook), just call it.
+        row per sample: the `keep` names, plus "index", the positions in the loader's dataset.
+        Map them to sample ids with loader.dataset.ids[values["index"]] (see make_loader).
+        By default, the names are what the loss and metrics take, so that evaluate() can score
+        them. `selection` first loads that selection's best checkpoint; otherwise the current
+        weights are used. Under torchrun, every process must call it, as they split the loader
+        and gather the rows; in a single process (e.g. a notebook), just call it. # TODO structure the description into points oer input, it is too big as a block of text. update memory that I need comments like this organized more clearly. eview other for the same issue code
         """
         self._load_best(selection)
         needed = {*self.loss_inputs, *(name for m in self.metrics.values() for name in m.inputs)}
-        names = [*(keep or sorted(needed)), "index"]
-        rows = Metric(lambda *arrays: dict(zip(names, arrays)), names, mode="gather")
-        return self._run_loader(self._prepare_eval_loader(loader), {"rows": rows}, with_loss=False)
+        meter = Meter(keep=keep or sorted(needed)) # TODO keep=keep here is not clear, update the code to make args clearer, what is kept in meter or soteed needed? reviwew other ocde for the same issue
+        self._run_loader(self._prepare_eval_loader(loader), meter, with_loss=False)
+        return meter.rows
 
     def evaluate(self, values):
         """
@@ -203,11 +208,10 @@ class Trainer:
         batch = {name: torch.as_tensor(array, device=device) for name, array in values.items()}
         with torch.no_grad():
             _, logged = self._compute_loss(batch)
-        for metric in self.metrics.values():
-            metric.reset()
-            metric.update(batch)
-            metric.sync()
-        return collect_scores(self.metrics, {name: value.item() for name, value in logged.items()})
+        self.meter.reset()
+        self.meter.update(batch, logged)
+        self.meter.sync()
+        return self.meter.compute()
 
 
     # =================== Under-the-hood methods ===================
@@ -266,16 +270,14 @@ class Trainer:
             except Exception as error:  # e.g. no nvidia-ml-py; never fail a run for it
                 self.log.line(f"GPU utilization and power not logged: {error}")
 
-    def _run_loader(self, loader, metrics, train=False, with_loss=True):
+    def _run_loader(self, loader, meter, train=False, with_loss=True):
         """
-        Run the model over a prepared loader, training if `train`, and update `metrics` with
-        every batch. Return the loss (and its terms), averaged over all samples and processes,
-        and the metrics. predict() skips the loss, as its data may have no labels.
+        Run the model over a prepared loader, training if `train`, and add every batch to
+        `meter`. Return its scores: the loss (and its terms), averaged over all samples and
+        processes, and the metrics. 
         """
         self.model.train(train)
-        for metric in metrics.values():
-            metric.reset()
-        loss_sums, n_samples = {}, 0
+        meter.reset()
 
         for batch in loader:
             # run the model and add its named outputs to the batch, then compute the loss
@@ -298,29 +300,12 @@ class Trainer:
                     self.scheduler.step()
                 self.optimizer.zero_grad()
 
-            # compute the loss and metrics using batched data with outputs
-            batch = recursively_apply(torch.Tensor.detach, batch)
-            if with_loss:
-                batch_size = len(pick(batch, ["index"], "the trainer")[0])
-                n_samples += batch_size
-                for name, value in logged.items():
-                    loss_sums[name] = loss_sums.get(name, 0) + value.detach() * batch_size
-            for metric in metrics.values():
-                metric.update(batch)
+            # add the batch and its loss values, detached, to the meter
+            meter.update(*recursively_apply(torch.Tensor.detach, (batch, logged)))
 
-        # combine the metrics and loss sums over processes
-        for metric in metrics.values():
-            metric.sync(self.accelerator)
-        losses = {}
-        if with_loss:
-            loss_sums["n"] = torch.tensor(float(n_samples), device=self.accelerator.device)
-            loss_sums = self.accelerator.reduce(loss_sums, "sum")
-            n_samples = loss_sums.pop("n").item()
-            losses = {
-                loss_name: (total_loss / n_samples).item()
-                for loss_name, total_loss in loss_sums.items()
-            }
-        return collect_scores(metrics, losses)
+        # combine over processes, then score
+        meter.sync(self.accelerator)
+        return meter.compute()
 
     def _compute_loss(self, batch):
         """Return the loss on a batch, and what to log of it: the total and each named term."""
