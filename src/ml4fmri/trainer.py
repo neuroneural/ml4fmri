@@ -23,12 +23,13 @@ class Trainer:
     """
     One training run on objects built outside: model, loaders, optimizer, loss and metrics.
 
-    Batches are dicts of named tensors, with "index" being the sample's position in its # TODO this description shoukld have a bit of an opening explaing what stage it covers and why (it handle batch, because we coded assumptions based on model signatures?)
-    loader's dataset (make_loader keeps the samples' ids as dataset.ids). The model takes
-    the fields named by its forward's arguments, e.g. forward(self, timeseries), and returns
-    a dict of named outputs, e.g. {"logits": ...}, which join the batch:
-        batch.update(model(*[batch[name] for name in forward's argument names]))
-    The loss and metrics then take their inputs from the batch by argument name.
+    How batches flow: the trainer passes values between modules by name, so each part's
+    argument names must match names in the batch:
+        - a loader yields a dict of named tensors, with "index", each sample's position in its
+          dataset (make_loader keeps the samples' ids as dataset.ids);
+        - the model's forward takes the fields its arguments name, e.g. forward(self,
+          timeseries), and returns a dict, e.g. {"logits": ...}, whose keys join the batch;
+        - the loss and metrics take their inputs from the batch by argument name.
 
     Args
     ----
@@ -42,11 +43,14 @@ class Trainer:
     optimizer : torch.optim.Optimizer
         Optimizer built on model.parameters().
     loss : callable
-        Loss on each batch, taking its inputs by argument name, e.g. model.criterion(logits,
-        label); backpropagated and logged as `<set>_loss`. It may return a dict of terms:
-        their sum is backpropagated, and each one is logged too, as `<set>_loss_<term>`.
+        Loss on each batch, taking its inputs from the batch by argument name, e.g.
+        model.criterion(logits, label). It returns:
+            - a tensor: backpropagated and logged as `<set>_loss`;
+            - or a dict of terms: their sum is backpropagated and logged as `<set>_loss`,
+              and each term as `<set>_loss_<term>`. # TODO looks like a nice idea, but... it creates some slack between how things are being logged, meters provide everything that isn't loss, right? maybe we should give option only to pass loss that returns backprop loss, not a dict, and compute loss components in the meters if needed. this way the logic will be a bit more restricted, and thus simpler to look through.
         A plain torch loss needs a lambda naming the fields it takes, e.g.
-        lambda logits, label: F.cross_entropy(logits, label). # TODO help me understand, cold we add non-back-propagated terms to the output too? so that they got logge as is. e.g., it could be useful when I have to weight MSE in baclkprop, but log the original value of MSE.
+        lambda logits, label: F.cross_entropy(logits, label). To log a value without
+        backpropagating it, e.g. an unweighted term, make it a metric.
     epochs : int
         Maximum number of epochs to run.
     logdir : str, optional
@@ -105,8 +109,8 @@ class Trainer:
         elif not isinstance(valid_loaders, dict):
             valid_loaders = {"valid": valid_loaders}
         self.loaders = {"train": train_loader, **valid_loaders}
-        self.inputs = arg_names(model.forward)  # the batch fields forward() takes, by name
-        if not self.inputs:
+        self.forward_inputs = arg_names(model.forward)  # the batch fields forward() takes
+        if not self.forward_inputs: # TODO is it just checking if forward acceops any arguments? I think we can relax it, let user pass models that take no input.
             raise ValueError("forward() needs named arguments: the batch fields it takes")
         self.optimizer = optimizer
         self.scheduler_fn = scheduler_fn
@@ -174,7 +178,7 @@ class Trainer:
             self.monitor.stop.set()
         self.writer.wait()
         self.accelerator.wait_for_everyone()
-        # remove last RUNNER checkpoint, it is not needed resuming anymore
+        # remove last.pt runner checkpoint: only an interrupted run needs it
         self.writer.remove("last")
 
         bests = {metric: {"mode": mode, **self.bests[metric]} for metric, mode in self.selection}
@@ -185,17 +189,26 @@ class Trainer:
 
     def predict(self, loader, selection=None, keep=None):
         """
-        Run the model on any loader and return named values, as {name: numpy array} with one
-        row per sample: the `keep` names, plus "index", the positions in the loader's dataset.
-        Map them to sample ids with loader.dataset.ids[values["index"]] (see make_loader).
-        By default, the names are what the loss and metrics take, so that evaluate() can score
-        them. `selection` first loads that selection's best checkpoint; otherwise the current
-        weights are used. Under torchrun, every process must call it, as they split the loader
-        and gather the rows; in a single process (e.g. a notebook), just call it. # TODO structure the description into points oer input, it is too big as a block of text. update memory that I need comments like this organized more clearly. eview other for the same issue code
+        Run the model on a loader and return named values, {name: numpy array}, one row per
+        sample.
+            - loader: any loader of dict batches, e.g. a test set's;
+            - selection: load that selection's best checkpoint first, e.g. "valid_loss";
+              by default, the current weights are used;
+            - keep: names of the values to return, fields or outputs; by default, what the
+              loss and metrics take, so that evaluate() can score them.
+        The values always include "index", the samples' positions in the loader's dataset;
+        loader.dataset.ids[values["index"]] can be used to map to their ids (see make_loader).
+
+        Under torchrun, every process must call predict(), as they split the loader and gather
+        the rows.
         """
         self._load_best(selection)
-        needed = {*self.loss_inputs, *(name for m in self.metrics.values() for name in m.inputs)}
-        meter = Meter(keep=keep or sorted(needed)) # TODO keep=keep here is not clear, update the code to make args clearer, what is kept in meter or soteed needed? reviwew other ocde for the same issue
+
+        # by default, keep what evaluate() needs: the loss and metric inputs
+        if keep is None:
+            metric_inputs = [name for metric in self.metrics.values() for name in metric.inputs]
+            keep = [*self.loss_inputs, *metric_inputs]
+        meter = Meter(collect=keep)
         self._run_loader(self._prepare_eval_loader(loader), meter, with_loss=False)
         return meter.rows
 
@@ -207,9 +220,9 @@ class Trainer:
         device = self.accelerator.device
         batch = {name: torch.as_tensor(array, device=device) for name, array in values.items()}
         with torch.no_grad():
-            _, logged = self._compute_loss(batch)
+            _, loss_values = self._compute_loss(batch)
         self.meter.reset()
-        self.meter.update(batch, logged)
+        self.meter.update(batch, loss_values)
         self.meter.sync()
         return self.meter.compute()
 
@@ -272,9 +285,10 @@ class Trainer:
 
     def _run_loader(self, loader, meter, train=False, with_loss=True):
         """
-        Run the model over a prepared loader, training if `train`, and add every batch to
-        `meter`. Return its scores: the loss (and its terms), averaged over all samples and
-        processes, and the metrics. 
+        Run the model over a prepared loader, add every batch to `meter` and return its scores:
+        the loss (and its terms) and the metrics, over all samples and processes.
+            - train: also backpropagate and step the optimizer and scheduler;
+            - with_loss: compute the loss and add it to the meter.
         """
         self.model.train(train)
         meter.reset()
@@ -282,7 +296,7 @@ class Trainer:
         for batch in loader:
             # run the model and add its named outputs to the batch, then compute the loss
             with torch.set_grad_enabled(train):
-                outputs = self.model(*pick(batch, self.inputs, "the model"))
+                outputs = self.model(*pick(batch, self.forward_inputs, needed_by="the model"))
                 if not isinstance(outputs, dict):
                     raise TypeError(f"forward() must return a dict of named outputs, "
                                     f"not {type(outputs).__name__}")
@@ -290,7 +304,7 @@ class Trainer:
                     raise ValueError(f"outputs {sorted(batch.keys() & outputs.keys())} "
                                      "have the names of batch fields")
                 batch.update(outputs)
-                loss, logged = self._compute_loss(batch) if with_loss else (None, {})
+                loss, loss_values = self._compute_loss(batch) if with_loss else (None, {})
 
             # backward and steps when training
             if train:
@@ -301,15 +315,15 @@ class Trainer:
                 self.optimizer.zero_grad()
 
             # add the batch and its loss values, detached, to the meter
-            meter.update(*recursively_apply(torch.Tensor.detach, (batch, logged)))
+            meter.update(*recursively_apply(torch.Tensor.detach, (batch, loss_values)))
 
         # combine over processes, then score
         meter.sync(self.accelerator)
         return meter.compute()
 
     def _compute_loss(self, batch):
-        """Return the loss on a batch, and what to log of it: the total and each named term."""
-        loss = self.loss(*pick(batch, self.loss_inputs, "the loss"))
+        """Return the loss on a batch and its values to log: the total and each named term."""
+        loss = self.loss(*pick(batch, self.loss_inputs, needed_by="the loss"))
         terms = loss if isinstance(loss, dict) else {}
         loss = sum(terms.values()) if terms else loss
         return loss, {"loss": loss, **{f"loss_{name}": term for name, term in terms.items()}}

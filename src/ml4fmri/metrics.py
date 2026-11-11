@@ -24,17 +24,17 @@ class Metric:
     names it takes, and how a pass combines it over batches and processes (its mode).
 
     Modes:
-        "mean":   fn(*inputs) on each batch, as tensors; averaged over samples, batches and
+        "mean":   does fn(*inputs) on each batch; averaged over samples, batches and
                   processes (e.g. accuracy).
-        "gather": inputs collected from all batches and processes; fn(*inputs) once per pass,
-                  on all samples as numpy (e.g. AUC).
-        "sum":    for metrics built from counts, e.g. IoU from a confusion matrix. On each
+        "gather": collects inputs from all batches and processes; fn(*inputs) once on 
+                  all samples (e.g. AUC).
+        "sum":    for metrics built from counts, e.g. IoU from a confusion matrix. On each # TODO let's think of a different simpler example that will exemplify this mode to explain it quickly  (preferably in 2 lines max, as the modes above)
                   batch, per_batch(*inputs) counts that batch (its unnormalized confusion
                   matrix); the counts are added up over batches and processes, and fn(total
                   counts) runs once per pass, as numpy. Exact like "gather", while keeping
-                  only the counts, not the outputs. # TODO maybe it can be named differently, or not worth it? sum may aound off to the bigger idea reduce-gather-reduce
+                  only the counts, not the outputs.
     fn returns a number, logged as `<set>_<name>`, or a dict of numbers, logged as
-    `<set>_<key>` ("gather" and "sum" modes). `inputs` default to the names of fn's required
+    `<set>_<key>` ("gather" and "sum" modes # TODO only in these modes? what if we want to return a couple of values for mean? hust asking how it works, maybe it's a good thing to make them equal). `inputs` default to the names of fn's required
     arguments (per_batch's in "sum" mode).
 
     Example: Metric(miou, mode="sum", per_batch=confusion), with confusion(logits, mask)
@@ -54,54 +54,57 @@ class Metric:
 
 class Meter:
     """
-    Running values of one pass for a set of metrics and the loss, in two stores:
-        - sums: the loss and "mean" values times batch size, and "sum" counts, added up
-          over batches and processes;
-        - rows: the fields "gather" metrics take, and `keep`, collected with "index".
-    A pass calls reset(), update(batch, losses) for each batch, sync(accelerator), then
+    Data structure for keeping track of metrics and loss over a dataloader pass.
+    It collects and manages running values for the metrics and the loss, kept in two ways:
+        - added up over batches and processes, like the loss and "mean" values times batch size,
+          and "sum" counts (loss_sums, metric_sums);
+        - collected as rows: the fields "gather" metrics take, the `collect` names and
+          "index" (row_fields). # TODO this explanation will need a bit of clarification too once I understand modes and how we'll handle loss
+    A pass on a dataloader calls reset(), update(batch, loss_values) for each batch, sync(accelerator), then
     compute(). After sync(), `rows` holds one numpy row per sample.
     """
 
-    def __init__(self, metrics=None, keep=()):
+    def __init__(self, metrics=None, collect=()):
         self.metrics = metrics or {}
-        gathered = {name for m in self.metrics.values() if m.mode == "gather" for name in m.inputs}
-        self.kept = sorted({*gathered, *keep, "index"}) if gathered or keep else []
+        gathered = {name for metric in self.metrics.values() if metric.mode == "gather"
+                    for name in metric.inputs}
+        self.row_fields = sorted({*gathered, *collect, "index"}) if gathered or collect else []
         self.reset()
 
     def reset(self):
         """Clear the running values, before a pass."""
-        self.n_samples, self.losses, self.sums, self.rows = 0, {}, {}, []
+        self.n_samples, self.loss_sums, self.metric_sums, self.rows = 0, {}, {}, []
 
-    def update(self, batch, losses=None):
+    def update(self, batch, loss_values=None):
         """Add a batch of named tensors, with "index", and the loss values computed on it."""
-        index = pick(batch, ["index"], "the meter")[0] # TODO explain in "pick" docstring what is user, bit confusing here that its the current meter.
+        index = pick(batch, ["index"], needed_by="the meter")[0]
         self.n_samples += len(index)
 
         # add up the loss and "mean" values, weighted by batch size, and "sum" counts
-        for key, value in (losses or {}).items():
-            self.losses[key] = self.losses.get(key, 0) + value.float() * len(index)
+        for key, value in (loss_values or {}).items():
+            self.loss_sums[key] = self.loss_sums.get(key, 0) + value.float() * len(index)
         for name, metric in self.metrics.items():
             if metric.mode == "gather":
                 continue
-            inputs = pick(batch, metric.inputs, f"metric {name}")
+            inputs = pick(batch, metric.inputs, needed_by=f"metric {name}")
             if metric.mode == "mean":
                 value = torch.as_tensor(metric.fn(*inputs), dtype=torch.float32)
                 value = value.to(index.device) * len(index)
             else:
                 value = metric.per_batch(*inputs)
-            self.sums[name] = self.sums.get(name, 0) + value
+            self.metric_sums[name] = self.metric_sums.get(name, 0) + value
 
         # collect the fields to gather
-        if self.kept:
-            values = pick(batch, self.kept, "a gather metric (or predict's keep)")
-            self.rows.append(dict(zip(self.kept, values)))
+        if self.row_fields:
+            values = pick(batch, self.row_fields, needed_by="a gather metric (or predict's keep)")
+            self.rows.append(dict(zip(self.row_fields, values)))
 
     def sync(self, accelerator=None):
         """Combine the running values over processes (given an accelerator); rows become numpy."""
         if accelerator is not None:
             n_samples = torch.tensor(float(self.n_samples), device=accelerator.device)
-            n_samples, self.losses, self.sums = accelerator.reduce(
-                [n_samples, self.losses, self.sums], "sum"
+            n_samples, self.loss_sums, self.metric_sums = accelerator.reduce(
+                [n_samples, self.loss_sums, self.metric_sums], "sum"
             )
             self.n_samples = n_samples.item()
         if not self.rows:
@@ -120,12 +123,12 @@ class Meter:
 
     def compute(self):
         """Return the scores: the loss values and "mean" metrics per sample, the others by fn."""
-        scores = {key: (total / self.n_samples).item() for key, total in self.losses.items()}
+        scores = {key: (total / self.n_samples).item() for key, total in self.loss_sums.items()}
         for name, metric in self.metrics.items():
             if metric.mode == "mean":
-                value = (self.sums[name] / self.n_samples).item()
+                value = (self.metric_sums[name] / self.n_samples).item()
             elif metric.mode == "sum":
-                value = metric.fn(self.sums[name].cpu().numpy())
+                value = metric.fn(self.metric_sums[name].cpu().numpy())
             else:
                 value = metric.fn(*[self.rows[key] for key in metric.inputs])
 
@@ -137,7 +140,7 @@ class Meter:
         return scores
 
 
-def compute_metrics(y_prob, y_pred, y_true, compute_auc=True, compute_confusion=True):
+def compute_clf_metrics(y_prob, y_pred, y_true, compute_auc=True, compute_confusion=True): #TODO I renamed this function to clf specific. is it a good idea for later (when we add more regression and other problems) or not? update it elsewhere in code?
     """
     Compute accuracy, balanced accuracy, AUC (one-vs-rest macro for multiclass), macro F1,
     and optionally confusion counts.

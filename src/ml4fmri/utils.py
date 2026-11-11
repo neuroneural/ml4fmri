@@ -24,11 +24,15 @@ def arg_names(fn):
     return [p.name for p in params if p.kind in kinds and p.default is p.empty]
 
 
-def pick(values, names, user):
-    """Pick values by name, in order; a missing name raises, listing the available ones."""
+def pick(values, names, needed_by):
+    """
+    Pick values from a dictionary in the order given by names; a missing name raises an 
+    error, listing the available ones. `needed_by` names the caller in that error, 
+    e.g. "the model needs ['fnc']".
+    """
     missing = [name for name in names if name not in values]
     if missing:
-        raise KeyError(f"{user} needs {missing}; available: {sorted(values)}")
+        raise KeyError(f"{needed_by} needs {missing}; available: {sorted(values)}")
     return [values[name] for name in names]
 
 

@@ -34,14 +34,17 @@ def make_inputs(data, names):
     return {name: builders[name](data) for name in names}
 
 
-def make_loader(fields, batch_size=64, shuffle=False, ids=None):
+def make_loader(fields, batch_size=64, shuffle=False, ids=None): # TODO explain what and where uses make_loader. will this seamlessly work with mongo datasets? because they pull batches from mongoDB, they use a speciall batch sampler that pulls multiple indices at once to save on networking. will it slot in here?
     """
-    Build a DataLoader of named batches, {name: tensor}, from same-length arrays. Batches also
-    carry "index", each sample's position in the loader's dataset, and dataset.ids maps
-    positions to the samples' `ids` (any type; default: the positions themselves).
+    Build a DataLoader of named batches, {name: tensor}, from same-length arrays.
+        - fields: {name: array}, one row per sample, e.g. {"timeseries": ..., "label": ...};
+        - ids: the samples' ids, of any type, e.g. subject codes; default: their positions;
+        - batch_size, shuffle: as in DataLoader.
+    Batches also carry "index", each sample's position in the dataset, which the trainer
+    uses to count, de-duplicate and order samples; dataset.ids[index] gives their ids.
     """
     if "index" in fields:
-        raise ValueError("make_loader adds 'index' itself; pass the samples' ids as ids=") # TODO sure it's a good idea making it inxible here? do we need to have this index, is StackDataset creating it? and Im a bit los, why cv script passes something called idx to ids input?
+        raise ValueError("make_loader adds 'index' itself; pass the samples' ids as ids=")
     tensors = {}
     for name, x in fields.items():
         x = torch.as_tensor(np.asarray(x))
