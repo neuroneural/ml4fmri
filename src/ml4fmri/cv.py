@@ -23,14 +23,14 @@ from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
 from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, OneCycleLR, SequentialLR
 
 from .data import make_loader
-from .metrics import Metric, classification, compute_metrics, confusion_counts
+from .metrics import Metric, classification, compute_classification_metrics, confusion_counts
 from .models import LR, MODELS
 from .trainer import Trainer
 
-TRAINER_DEFAULTS = {"epochs": 200, "patience": 30, "batch_size": 64}
+TRAINER_DEFAULTS = {"epochs": 200, "patience": 30, "batch_size": 64} # TODO what are these defaults, the defaults of cv runs? let's call them CV_TRAINING_DEFAULTS then. besides, it seems to me that I tend to remove constants like this from the code. what is their role, does removing them makes anything simpler?
 
 
-def make_splits(labels, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42, indices=None):
+def make_splits(labels, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42, indices=None): # TODO what uses indices and when? wonder if we can remove it
     """
     Split `indices` (default: all samples) into stratified folds, each a dict of dataset positions:
     "test", and "train"/"valid" carved from the rest of the fold.
@@ -52,7 +52,7 @@ def make_splits(labels, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42, indi
 
 def onecycle(optimizer, total_steps, pct_start=0.3, div_factor=25.0, final_div_factor=1e4):
     """Build torch's OneCycleLR, peaking at the optimizer's lr."""
-    max_lr = [group["lr"] for group in optimizer.param_groups]
+    max_lr = [group["lr"] for group in optimizer.param_groups] # TODO strange way to get max_lr, why is that? it gets the LR written into optimizer? I am thining whethert we dan also add it as an input arg that is set to none by defaulkt. when none, it gets this maxlr from optimizer. oncecycleLR overrides the optimizer LR, right?
     return OneCycleLR(
         optimizer, max_lr, total_steps=total_steps, pct_start=pct_start,
         div_factor=div_factor, final_div_factor=final_div_factor,
@@ -73,10 +73,10 @@ def cosine(optimizer, total_steps, warmup=0.0, min_factor=0.0):
 SCHEDULERS = {"onecycle": onecycle, "cosine": cosine}
 
 
-def resolve(model_cls, params=None):
+def resolve(model_cls, params=None): # TODO this looks like a util function to me, I am missing its full context. where is it used and what for? is it something like a routing functon for the config? where is its output used?
     """
     Route flat params to the trainer, optimizer, scheduler and model, e.g. {"hidden_size": 128,
-    "lr": 1e-3, "scheduler": "onecycle", "pct_start": 0.2, "epochs": 100}:
+    "lr": 1e-3, "scheduler": "onecycle", "pct_start": 0.2, "epochs": 100}: # TODO please structure the example dict per line, it's a bit dense as it)
         - trainer: epochs, patience, batch_size (defaults in TRAINER_DEFAULTS)
         - optimizer: Adam's arguments (lr, weight_decay, ...), over the model's OPTIMIZER
         - scheduler: a SCHEDULERS name ("none" for none), plus its function's arguments
@@ -136,7 +136,7 @@ def fit_fold(
     params=None,
     n_classes=None,
     logdir=None,
-    selection=(("valid_loss", "min"),),
+    selection=(("valid_loss", "min"),), # TODO we changed the trainer, it's also its default behavior when validation is present, right?
     seed=0,
     test=True,
     keep_checkpoints=True,
@@ -144,12 +144,16 @@ def fit_fold(
     **trainer_kwargs,
 ):
     """
-    Fit one model (name or class) on one fold: torch models with the Trainer, LR
-    (scikit-learn) on train and valid merged. `inputs` are the model's named inputs for the
-    whole dataset (data.make_inputs), `split` holds dataset positions per "train"/"valid"/"test".
-
-    Returns {"history": epoch rows, "tests": per selection, its best epoch's valid scores and
-    test scores, "predictions": test rows per selection, "n_params", "minutes"}.
+    Fit one model on one fold: torch models with the Trainer, LR (scikit-learn) on train and
+    valid merged.
+        - model: a model name or class;
+        - inputs: the model's named inputs for the whole dataset (data.make_inputs);
+        - split: dataset positions per part, "train", "valid" and "test".
+    Returns a dict:
+        - history: the epoch rows;
+        - tests: per selection, its best epoch's valid scores and the test scores;
+        - predictions: test rows per selection;
+        - n_params, minutes.
     """
     model_cls = MODELS[model] if isinstance(model, str) else model
     settings = resolve(model_cls, params)
@@ -164,19 +168,26 @@ def fit_fold(
 
     # loader for a part of this fold (train, valid, test); its ids are dataset positions
     def loader(part, shuffle=False):
-        idx = split[part]
-        fields = {name: x[idx] for name, x in inputs.items()} | {"label": labels[idx]}
-        return make_loader(fields, settings["batch_size"], shuffle, ids=idx)
+        positions = split[part]
+        fields = {name: array[positions] for name, array in inputs.items()}
+        fields["label"] = labels[positions]
+        return make_loader(fields, settings["batch_size"], shuffle, ids=positions)
 
     # no logdir given: log to a temporary directory, deleted at the end (all processes use rank 0's)
     tmp = tempfile.mkdtemp(prefix="ml4fmri_") if logdir is None else None
     logdir = logdir or tmp
     net = model_cls(next(iter(inputs.values())).shape[-1], n_classes, **settings["model"])
+
+    # log the loss terms too, for models whose loss has several
+    metrics = {"classification": Metric(per_set_fn=classification)}
+    if hasattr(net, "loss_terms"):
+        metrics["loss_terms"] = Metric(per_batch_fn=net.loss_terms)
+
     trainer = Trainer(
         net, loader("train", shuffle=True), loader("valid"),
         optimizer=torch.optim.Adam(net.parameters(), **settings["optimizer"]),
         loss=net.criterion,
-        metrics={"classification": Metric(classification, mode="gather")},
+        metrics=metrics,
         epochs=settings["epochs"],
         patience=settings["patience"],
         scheduler_fn=settings["scheduler_fn"],
@@ -219,7 +230,7 @@ def fit_fold(
                 **valid,
                 **{f"test_{k}": v for k, v in scores.items()},
             })
-            # "index" counts within the test part; its ids turn it into dataset positions # TODO make actionable comment, waht we do and why in 80% word budget
+            # map test-loader positions to dataset positions, for the predictions table
             positions = test_loader.dataset.ids[values["index"]]
             rows = _prediction_rows(metric, positions, values["label"], probs)
             result["predictions"].append(rows)
@@ -234,14 +245,25 @@ def fit_fold(
     return result
 
 
-def _fit_lr(model_cls, settings, fnc, labels, split, n_classes, selection, test, started):
-    """Fit LR (scikit-learn) on train and valid merged; return a history row and test rows."""
+def _fit_lr(model_cls, settings, fnc, labels, split, n_classes, selection, test, started): 
+    """Fit LR (scikit-learn) on train and valid merged; return a history row and test rows.
+    # TODO I feel like this can be made part of the LR model module that can be pulled in here automatically? 
+    # how can it be designed, by dynamically scanning model modules? 
+    # my idea is that we can define functions like that in the model modules, 
+    # and then be able to insert it into the pipeline wihtout editing this fule. we'll need to change this piece in fit fold to achive that:
+        if issubclass(model_cls, LR):
+        return _fit_lr(
+            model_cls, settings, inputs["fnc"], labels, split, n_classes, selection, test, started
+        )
+    """
     fit = np.concatenate([split["train"], split["valid"]])
     lr = model_cls(fnc.shape[-1], n_classes, **settings["model"]).fit(fnc[fit], labels[fit])
 
     def scores(idx, confusion):
         probs = lr.predict_proba(fnc[idx])
-        metrics = compute_metrics(probs, probs.argmax(1), labels[idx], compute_confusion=confusion)
+        metrics = compute_classification_metrics(
+            probs, probs.argmax(1), labels[idx], compute_confusion=confusion
+        )
         return probs, {"loss": log_loss(labels[idx], probs, labels=list(range(n_classes))), **metrics}
 
     _, train = scores(fit, confusion=False)
@@ -266,11 +288,11 @@ def _fit_lr(model_cls, settings, fnc, labels, split, n_classes, selection, test,
     return result
 
 
-def _prediction_rows(selection, index, targets, probs):
-    """Tabulate one selection's test predictions: index, y_true, y_pred, p_0..p_{C-1}."""
+def _prediction_rows(selection, positions, targets, probs): # TODO maybe make it part of utils?
+    """Tabulate one selection's test predictions: position, y_true, y_pred, p_0..p_{C-1}."""
     rows = pd.DataFrame({
         "selection": selection,
-        "index": np.asarray(index),
+        "position": np.asarray(positions),
         "y_true": np.asarray(targets).astype(int),
         "y_pred": probs.argmax(1),
     })
@@ -281,7 +303,7 @@ def _prediction_rows(selection, index, targets, probs):
 
 # ===== Jobs: here one by one, or in one worker process per GPU =====
 
-def run_jobs(function, jobs, shared, devices=None):
+def run_jobs(function, jobs, shared, devices=None): # TODO maybe utils?
     """
     Yield (job, function(job, **shared)) for each job: in this process, or, with `devices`,
     in one spawned worker per GPU id (results then come in completion order). `function`
@@ -294,7 +316,7 @@ def run_jobs(function, jobs, shared, devices=None):
     yield from _run_parallel(function, jobs, shared, devices)
 
 
-def _run_parallel(function, jobs, shared, devices):
+def _run_parallel(function, jobs, shared, devices): # TODO maybe utils?
     """Yield (job, result) as workers, one per GPU, finish them."""
     ctx = mp.get_context("spawn")
     todo, done = ctx.Queue(), ctx.Queue()
@@ -336,7 +358,7 @@ def _run_parallel(function, jobs, shared, devices):
                 worker.terminate()
 
 
-def _worker(function, todo, done, shared):
+def _worker(function, todo, done, shared): # TODO maybe utils?
     """Run jobs on the one GPU this process sees, until a stop signal."""
     for job in iter(todo.get, None):
         try:

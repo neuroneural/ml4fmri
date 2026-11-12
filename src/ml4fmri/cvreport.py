@@ -344,7 +344,7 @@ def cvbench(
         test_logs.append(pd.DataFrame(result["tests"]).assign(
             **stamp, n_params=result["n_params"], minutes=result["minutes"]))
         predictions = pd.concat(result["predictions"], ignore_index=True).assign(**stamp)
-        predictions.insert(0, "sample_id", sample_ids[predictions.pop("index").to_numpy()])
+        predictions.insert(0, "sample_id", sample_ids[predictions.pop("position").to_numpy()])
         prediction_logs.append(predictions)
 
         # rewrite the CSVs after every fit, so a crash keeps the finished folds
