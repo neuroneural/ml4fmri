@@ -34,7 +34,7 @@ def make_inputs(data, names):
     return {name: builders[name](data) for name in names}
 
 
-def make_loader(fields, batch_size=64, shuffle=False, ids=None): # TODO explain what and where uses make_loader. will this seamlessly work with mongo datasets? because they pull batches from mongoDB, they use a speciall batch sampler that pulls multiple indices at once to save on networking. will it slot in here?
+def make_loader(fields, batch_size=64, shuffle=False, ids=None):
     """
     Build a DataLoader of named batches, {name: tensor}, from same-length arrays.
         - fields: {name: array}, one row per sample, e.g. {"timeseries": ..., "label": ...};
@@ -42,6 +42,9 @@ def make_loader(fields, batch_size=64, shuffle=False, ids=None): # TODO explain 
         - batch_size, shuffle: as in DataLoader.
     Batches also carry "index", each sample's position in the dataset, which the trainer
     uses to count, de-duplicate and order samples; dataset.ids[index] gives their ids.
+    
+    This is not the only possible dataloader design: the Trainer takes any
+    loader of dict batches with "index", e.g. from MongoDB with its batchsampler.
     """
     if "index" in fields:
         raise ValueError("make_loader adds 'index' itself; pass the samples' ids as ids=")

@@ -225,7 +225,7 @@ class DICE(nn.Module):
 
         return {"logits": logits}
 
-    def criterion(self, logits, label):
+    def loss_terms(self, logits, label):
         """Compute cross-entropy and L1 on the global temporal attention weights (no biases)."""
         reg = sum(
             p.abs().sum()
@@ -233,4 +233,8 @@ class DICE(nn.Module):
             for name, p in module.named_parameters()
             if "bias" not in name
         )
-        return {"ce": cross_entropy(logits, label), "l1": self.reg_param * reg}
+        return {"loss_ce": cross_entropy(logits, label), "loss_l1": self.reg_param * reg}
+
+    def criterion(self, logits, label):
+        """Sum the loss terms into the loss to backpropagate."""
+        return sum(self.loss_terms(logits, label).values())

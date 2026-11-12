@@ -141,7 +141,7 @@ class MILC(nn.Module):
 
         return {"logits": logits}
 
-    def criterion(self, logits, label):
+    def loss_terms(self, logits, label):
         """Compute cross-entropy and L1 on the LSTM and attention weights (biases excluded)."""
         reg = sum(
             p.abs().sum()
@@ -149,7 +149,11 @@ class MILC(nn.Module):
             for name, p in module.named_parameters()
             if "bias" not in name
         )
-        return {"ce": cross_entropy(logits, label), "l1": self.reg_param * reg}
+        return {"loss_ce": cross_entropy(logits, label), "loss_l1": self.reg_param * reg}
+
+    def criterion(self, logits, label):
+        """Sum the loss terms into the loss to backpropagate."""
+        return sum(self.loss_terms(logits, label).values())
 
 
 class LSTM(nn.Module):

@@ -64,7 +64,7 @@ class FBNetGen(nn.Module):
 
         super().__init__()
 
-        self.criterion = FBNetGenLoss(group_loss, sparsity_loss, sparsity_loss_weight)
+        self.loss_terms = FBNetGenLoss(group_loss, sparsity_loss, sparsity_loss_weight)
 
         model_cfg = SimpleNamespace(
             extractor_type=extractor_type,
@@ -124,6 +124,10 @@ class FBNetGen(nn.Module):
         logits = self.predictor(m, fnc)
         return {"logits": logits, "graph": m}
 
+    def criterion(self, logits, graph, label):
+        """Sum the loss terms into the loss to backpropagate."""
+        return sum(self.loss_terms(logits, graph, label).values())
+
 
 class FBNetGenLoss:
     def __init__(self, group_loss=True, sparsity_loss=True, sparsity_loss_weight=0.1):
@@ -133,12 +137,12 @@ class FBNetGenLoss:
 
     def __call__(self, logits, graph, label):
         """Compute the loss terms: weighted cross-entropy, group and sparsity losses."""
-        terms = {"ce": 2 * cross_entropy(logits, label)}
+        terms = {"loss_ce": 2 * cross_entropy(logits, label)}
         if self.group_loss:
             group = 2 * self.intra_loss(label, graph) + self.inner_loss(label, graph)
-            terms["group"] = logits.new_tensor(0.0) + group  # a tensor even when both are 0
+            terms["loss_group"] = logits.new_tensor(0.0) + group  # a tensor even when both are 0
         if self.sparsity_loss:
-            terms["sparsity"] = self.sparsity_loss_weight * graph.abs().mean()
+            terms["loss_sparsity"] = self.sparsity_loss_weight * graph.abs().mean()
         return terms
 
     def inner_loss(self, label, matrices):

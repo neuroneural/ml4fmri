@@ -7,8 +7,10 @@ It is also the template for model modules, which hold:
     - __init__(input_size, output_size, **hyperparameters), defaults from the paper
     - forward(timeseries and/or fnc) -> {"logits": ..., plus what the loss needs}: argument
       names are batch fields (see ml4fmri.data), and the returned keys join the batch
-    - criterion(...) -> the loss, or a dict of its terms, with arguments named like outputs
-      and batch fields (logits, label)
+    - criterion(...) -> the loss to backpropagate, one tensor, with arguments named like
+      outputs and batch fields (logits, label)
+    - loss_terms(...) -> {"loss_<term>": tensor}, only for a loss with several terms:
+      criterion returns their sum; log them with Metric(per_batch_fn=model.loss_terms)
     - DDP: DistributedDataParallel options, only for models with parameters outside the loss
 """
 

@@ -130,10 +130,17 @@ class BolT(nn.Module):
         logits = self.classifierHead(cls.mean(dim=1))
         return {"logits": logits, "cls": cls}
 
-    def criterion(self, logits, cls, label):
+    def loss_terms(self, logits, cls, label):
         """Compute cross-entropy and the consistency loss of CLS tokens across windows."""
         cls_loss = torch.mean(torch.square(cls - cls.mean(dim=1, keepdims=True)))
-        return {"ce": cross_entropy(logits, label), "consistency": cls_loss * self.lambda_cons}
+        return {
+            "loss_ce": cross_entropy(logits, label),
+            "loss_consistency": cls_loss * self.lambda_cons,
+        }
+
+    def criterion(self, logits, cls, label):
+        """Sum the loss terms into the loss to backpropagate."""
+        return sum(self.loss_terms(logits, cls, label).values())
 
 
 # ==== BolT submodules and utilities ====
