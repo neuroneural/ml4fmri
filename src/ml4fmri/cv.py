@@ -4,13 +4,10 @@ params routed to the model, optimizer, scheduler and trainer, and one model fit 
 """
 
 import inspect
-import multiprocessing as mp
 import os
-import queue
 import shutil
 import tempfile
 import time
-import traceback
 from functools import partial
 
 import numpy as np
@@ -24,25 +21,24 @@ from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, OneCycleLR, Se
 
 from .data import make_loader
 from .metrics import Metric, classification, compute_classification_metrics, confusion_counts
-from .models import LR, MODELS
+from .models import MODELS, input_names
 from .trainer import Trainer
 
-TRAINER_DEFAULTS = {"epochs": 200, "patience": 30, "batch_size": 64} # TODO what are these defaults, the defaults of cv runs? let's call them CV_TRAINING_DEFAULTS then. besides, it seems to me that I tend to remove constants like this from the code. what is their role, does removing them makes anything simpler?
+# trainer settings of cv runs, with their defaults (see resolve)
+CV_TRAINING_DEFAULTS = {"epochs": 200, "patience": 30, "batch_size": 64}
 
 
-def make_splits(labels, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42, indices=None): # TODO what uses indices and when? wonder if we can remove it
+def make_splits(labels, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42):
     """
-    Split `indices` (default: all samples) into stratified folds, each a dict of dataset positions:
-    "test", and "train"/"valid" carved from the rest of the fold.
+    Split samples into stratified folds, each a dict of positions in `labels`: "test", and
+    "train"/"valid" carved from the rest of the fold.
     """
     labels = np.asarray(labels)
-    indices = np.arange(len(labels)) if indices is None else np.asarray(indices)
     folds = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=cv_seed)
     inner = StratifiedShuffleSplit(n_splits=1, test_size=val_ratio, random_state=val_seed)
 
     splits = []
-    for rest, test in folds.split(indices, labels[indices]):
-        rest, test = indices[rest], indices[test]
+    for rest, test in folds.split(np.arange(len(labels)), labels):
         train, valid = next(inner.split(rest, labels[rest]))
         splits.append({"train": rest[train], "valid": rest[valid], "test": test})
     return splits
@@ -51,8 +47,13 @@ def make_splits(labels, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42, indi
 # ===== LR schedules, stepped every batch =====
 
 def onecycle(optimizer, total_steps, pct_start=0.3, div_factor=25.0, final_div_factor=1e4):
-    """Build torch's OneCycleLR, peaking at the optimizer's lr."""
-    max_lr = [group["lr"] for group in optimizer.param_groups] # TODO strange way to get max_lr, why is that? it gets the LR written into optimizer? I am thining whethert we dan also add it as an input arg that is set to none by defaulkt. when none, it gets this maxlr from optimizer. oncecycleLR overrides the optimizer LR, right?
+    """
+    Build torch's OneCycleLR around the optimizer's lr, which it replaces from the first step:
+        - start at lr / div_factor;
+        - rise to lr over the first pct_start of the steps;
+        - anneal to lr / (div_factor * final_div_factor).
+    """
+    max_lr = [group["lr"] for group in optimizer.param_groups]  # one peak per parameter group
     return OneCycleLR(
         optimizer, max_lr, total_steps=total_steps, pct_start=pct_start,
         div_factor=div_factor, final_div_factor=final_div_factor,
@@ -73,11 +74,19 @@ def cosine(optimizer, total_steps, warmup=0.0, min_factor=0.0):
 SCHEDULERS = {"onecycle": onecycle, "cosine": cosine}
 
 
-def resolve(model_cls, params=None): # TODO this looks like a util function to me, I am missing its full context. where is it used and what for? is it something like a routing functon for the config? where is its output used?
+def resolve(model_cls, params=None):
     """
-    Route flat params to the trainer, optimizer, scheduler and model, e.g. {"hidden_size": 128,
-    "lr": 1e-3, "scheduler": "onecycle", "pct_start": 0.2, "epochs": 100}: # TODO please structure the example dict per line, it's a bit dense as it)
-        - trainer: epochs, patience, batch_size (defaults in TRAINER_DEFAULTS)
+    Route flat params, e.g. a cvbench params entry or a tune trial, to the trainer, optimizer,
+    scheduler and model; fit_fold builds each from the returned settings. For example for params:
+        {
+            "hidden_size": 128,       # model
+            "lr": 1e-3,               # optimizer
+            "scheduler": "onecycle",  # scheduler
+            "pct_start": 0.2,         # scheduler: onecycle's argument
+            "epochs": 100,            # trainer
+        }
+    Each place takes:
+        - trainer: epochs, patience, batch_size (defaults in CV_TRAINING_DEFAULTS)
         - optimizer: Adam's arguments (lr, weight_decay, ...), over the model's OPTIMIZER
         - scheduler: a SCHEDULERS name ("none" for none), plus its function's arguments
         - model: everything else, checked against its __init__
@@ -93,7 +102,7 @@ def resolve(model_cls, params=None): # TODO this looks like a util function to m
     open_ended = any(p.kind is p.VAR_KEYWORD for p in model_args.values())
     named = {k for k, p in model_args.items() if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)}
     places = {
-        "trainer": set(TRAINER_DEFAULTS),
+        "trainer": set(CV_TRAINING_DEFAULTS),
         "optimizer": set(inspect.signature(torch.optim.Adam).parameters) - {"params"},
         "scheduler": set(list(inspect.signature(function).parameters)[2:]) if function else set(),
         "model": named - {"self", "input_size", "output_size"},
@@ -120,7 +129,7 @@ def resolve(model_cls, params=None): # TODO this looks like a util function to m
             raise ValueError(f"{who} takes no params {unknown}")
 
     trainer = routed["trainer"]
-    settings = {key: trainer.get(key, default) for key, default in TRAINER_DEFAULTS.items()}
+    settings = {key: trainer.get(key, default) for key, default in CV_TRAINING_DEFAULTS.items()}
     settings["optimizer"] = {**getattr(model_cls, "OPTIMIZER", {}), **routed["optimizer"]}
     settings["scheduler"] = {"name": name, **routed["scheduler"]} if function else None
     settings["scheduler_fn"] = partial(function, **routed["scheduler"]) if function else None
@@ -133,10 +142,10 @@ def fit_fold(
     inputs,
     labels,
     split,
-    params=None,
-    n_classes=None,
+    params=None, # TODO what is params? this is a big function, please expand docstring to explain what each argument legend is. reference things to the input of the trainer where the connection is more or less straighforward
+    n_classes=None, #TODO overall this is the most important function in this module, can you tell me how other use it? what is its intended scope, run given data, model and splits, run the training and test and report?
     logdir=None,
-    selection=(("valid_loss", "min"),), # TODO we changed the trainer, it's also its default behavior when validation is present, right?
+    selection=(("valid_loss", "min"),),
     seed=0,
     test=True,
     keep_checkpoints=True,
@@ -144,8 +153,8 @@ def fit_fold(
     **trainer_kwargs,
 ):
     """
-    Fit one model on one fold: torch models with the Trainer, LR (scikit-learn) on train and
-    valid merged.
+    Fit one model on one fold: torch models with the Trainer, scikit-learn-style models (LR)
+    on train and valid merged.
         - model: a model name or class;
         - inputs: the model's named inputs for the whole dataset (data.make_inputs);
         - split: dataset positions per part, "train", "valid" and "test".
@@ -161,9 +170,9 @@ def fit_fold(
     n_classes = n_classes or int(labels.max()) + 1
     started = time.time()
     set_seed(seed)
-    if issubclass(model_cls, LR):
-        return _fit_lr(
-            model_cls, settings, inputs["fnc"], labels, split, n_classes, selection, test, started
+    if not hasattr(model_cls, "forward"):  # scikit-learn-style: fit and predict_proba # TODO maybe it would be better to check if the model class is a subclass of a base class for sklearn models instead? we may later add some other models that may have a different signature, would be nice to think a bit in advance how to make this function more easily reusable
+        return _fit_sklearn(
+            model_cls, settings, inputs, labels, split, n_classes, selection, test, started
         )
 
     # loader for a part of this fold (train, valid, test); its ids are dataset positions
@@ -245,37 +254,37 @@ def fit_fold(
     return result
 
 
-def _fit_lr(model_cls, settings, fnc, labels, split, n_classes, selection, test, started): 
-    """Fit LR (scikit-learn) on train and valid merged; return a history row and test rows.
-    # TODO I feel like this can be made part of the LR model module that can be pulled in here automatically? 
-    # how can it be designed, by dynamically scanning model modules? 
-    # my idea is that we can define functions like that in the model modules, 
-    # and then be able to insert it into the pipeline wihtout editing this fule. we'll need to change this piece in fit fold to achive that:
-        if issubclass(model_cls, LR):
-        return _fit_lr(
-            model_cls, settings, inputs["fnc"], labels, split, n_classes, selection, test, started
-        )
+def _fit_sklearn(
+    model_cls, settings, inputs, labels, split, n_classes, selection, test, started
+):
     """
-    fit = np.concatenate([split["train"], split["valid"]])
-    lr = model_cls(fnc.shape[-1], n_classes, **settings["model"]).fit(fnc[fit], labels[fit])
+    Fit a scikit-learn-style model on train and valid merged, as it has no epochs to select;
+    return a history row and test rows.
+    """
+    fit = np.concatenate([split["train"], split["valid"]]) # TODO make better argument names in this function and in this module. fit here is unclear
+    names = input_names(model_cls)
+    model = model_cls(next(iter(inputs.values())).shape[-1], n_classes, **settings["model"])
+    model.fit(*[inputs[name][fit] for name in names], labels[fit])
 
-    def scores(idx, confusion):
-        probs = lr.predict_proba(fnc[idx])
+    # probabilities and scores at some dataset positions
+    def scores(positions, confusion):
+        probs = model.predict_proba(*[inputs[name][positions] for name in names])
+        loss = log_loss(labels[positions], probs, labels=list(range(n_classes)))
         metrics = compute_classification_metrics(
-            probs, probs.argmax(1), labels[idx], compute_confusion=confusion
+            probs, probs.argmax(1), labels[positions], compute_confusion=confusion
         )
-        return probs, {"loss": log_loss(labels[idx], probs, labels=list(range(n_classes))), **metrics}
+        return probs, {"loss": loss, **metrics}
 
     _, train = scores(fit, confusion=False)
     result = {
         "history": [{"epoch": 0, **{f"train_{k}": v for k, v in train.items()}}],
         "tests": [],
         "predictions": [],
-        "n_params": int(lr.model.coef_.size),
+        "n_params": model.n_params,
     }
     if test:
         probs, tested = scores(split["test"], confusion=True)
-        # LR has no epochs: its one fit is reported under every selection
+        # no epochs: the one fit is reported under every selection
         for metric, _ in selection:
             result["tests"].append({
                 "selection": metric, "epoch": 0, "epochs_run": 1,
@@ -288,7 +297,7 @@ def _fit_lr(model_cls, settings, fnc, labels, split, n_classes, selection, test,
     return result
 
 
-def _prediction_rows(selection, positions, targets, probs): # TODO maybe make it part of utils?
+def _prediction_rows(selection, positions, targets, probs): # TODO it looks like a thing that is generally useful for metrics logging and calculation, maybe move it there, can it be used there too? and what is positions? how is it used now, only at test?
     """Tabulate one selection's test predictions: position, y_true, y_pred, p_0..p_{C-1}."""
     rows = pd.DataFrame({
         "selection": selection,
@@ -300,68 +309,3 @@ def _prediction_rows(selection, positions, targets, probs): # TODO maybe make it
         rows[f"p_{c}"] = probs[:, c]
     return rows
 
-
-# ===== Jobs: here one by one, or in one worker process per GPU =====
-
-def run_jobs(function, jobs, shared, devices=None): # TODO maybe utils?
-    """
-    Yield (job, function(job, **shared)) for each job: in this process, or, with `devices`,
-    in one spawned worker per GPU id (results then come in completion order). `function`
-    must be importable, and so must what `shared` holds.
-    """
-    if not devices:
-        for job in jobs:
-            yield job, function(job, **shared)
-        return
-    yield from _run_parallel(function, jobs, shared, devices)
-
-
-def _run_parallel(function, jobs, shared, devices): # TODO maybe utils?
-    """Yield (job, result) as workers, one per GPU, finish them."""
-    ctx = mp.get_context("spawn")
-    todo, done = ctx.Queue(), ctx.Queue()
-    for job in jobs:
-        todo.put(job)
-
-    # start one worker per device, each seeing only its own GPU
-    workers, visible = [], os.environ.get("CUDA_VISIBLE_DEVICES")
-    try:
-        for device in devices:
-            todo.put(None)  # one stop signal per worker, queued after all jobs
-            os.environ["CUDA_VISIBLE_DEVICES"] = str(device)
-            worker = ctx.Process(target=_worker, args=(function, todo, done, shared))
-            worker.start()
-            workers.append(worker)
-    finally:
-        if visible is None:
-            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
-        else:
-            os.environ["CUDA_VISIBLE_DEVICES"] = visible
-
-    # collect results as workers finish; a dead worker or a failed job stops the run
-    try:
-        for _ in jobs:
-            while True:
-                try:
-                    job, result, error = done.get(timeout=10)
-                    break
-                except queue.Empty:
-                    if not any(worker.is_alive() for worker in workers):
-                        raise RuntimeError("workers exited before finishing their jobs")
-            if error is not None:
-                raise RuntimeError(f"job {job} failed in its worker:\n{error}")
-            yield job, result
-    finally:
-        for worker in workers:
-            worker.join(timeout=5)
-            if worker.is_alive():
-                worker.terminate()
-
-
-def _worker(function, todo, done, shared): # TODO maybe utils?
-    """Run jobs on the one GPU this process sees, until a stop signal."""
-    for job in iter(todo.get, None):
-        try:
-            done.put((job, function(job, **shared), None))
-        except Exception:
-            done.put((job, None, traceback.format_exc()))

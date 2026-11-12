@@ -1,13 +1,20 @@
 """
-Helpers shared across the package: named values, checkpoint and log files, resources.
+Helpers shared across the package:
+    - named values: arg_names, pick;
+    - checkpoint and log files: CheckpointWriter, RunLog;
+    - resources: ram_gb, measure_resources, GPUMonitor;
+    - jobs, run one by one or in one worker per GPU: run_jobs.
 """
 
 import csv
 import inspect
 import json
+import multiprocessing as mp
 import os
+import queue
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -162,3 +169,69 @@ class GPUMonitor:
         """Return the mean (utilization, power) since the last call; NaN without samples."""
         samples, self.samples = self.samples, []
         return list(np.mean(samples, axis=0)) if samples else [np.nan, np.nan]
+
+
+# ===== Jobs: here one by one, or in one worker process per GPU =====
+
+def run_jobs(function, jobs, shared, devices=None):
+    """
+    Yield (job, function(job, **shared)) for each job: in this process, or, with `devices`,
+    in one spawned worker per GPU id (results then come in completion order). `function`
+    must be importable, and so must what `shared` holds.
+    """
+    if not devices:
+        for job in jobs:
+            yield job, function(job, **shared)
+        return
+    yield from _run_parallel(function, jobs, shared, devices)
+
+
+def _run_parallel(function, jobs, shared, devices):
+    """Yield (job, result) as workers, one per GPU, finish them."""
+    ctx = mp.get_context("spawn")
+    todo, done = ctx.Queue(), ctx.Queue()
+    for job in jobs:
+        todo.put(job)
+
+    # start one worker per device, each seeing only its own GPU
+    workers, visible = [], os.environ.get("CUDA_VISIBLE_DEVICES")
+    try:
+        for device in devices:
+            todo.put(None)  # one stop signal per worker, queued after all jobs
+            os.environ["CUDA_VISIBLE_DEVICES"] = str(device)
+            worker = ctx.Process(target=_worker, args=(function, todo, done, shared))
+            worker.start()
+            workers.append(worker)
+    finally:
+        if visible is None:
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+        else:
+            os.environ["CUDA_VISIBLE_DEVICES"] = visible
+
+    # collect results as workers finish; a dead worker or a failed job stops the run
+    try:
+        for _ in jobs:
+            while True:
+                try:
+                    job, result, error = done.get(timeout=10)
+                    break
+                except queue.Empty:
+                    if not any(worker.is_alive() for worker in workers):
+                        raise RuntimeError("workers exited before finishing their jobs")
+            if error is not None:
+                raise RuntimeError(f"job {job} failed in its worker:\n{error}")
+            yield job, result
+    finally:
+        for worker in workers:
+            worker.join(timeout=5)
+            if worker.is_alive():
+                worker.terminate()
+
+
+def _worker(function, todo, done, shared):
+    """Run jobs on the one GPU this process sees, until a stop signal."""
+    for job in iter(todo.get, None):
+        try:
+            done.put((job, function(job, **shared), None))
+        except Exception:
+            done.put((job, None, traceback.format_exc()))

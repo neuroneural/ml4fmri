@@ -35,9 +35,10 @@ import pandas as pd
 import yaml
 from scipy.stats import qmc
 
-from .cv import fit_fold, make_splits, run_jobs
+from .cv import fit_fold, make_splits
 from .data import make_inputs
 from .models import MODELS, input_names
+from .utils import run_jobs
 
 FIT_COLUMNS = ["score", "epoch", "epochs_run", "n_params", "minutes"]
 
@@ -90,8 +91,11 @@ def tune(
     sign = 1 if mode == "min" else -1
     budgets = _budgets(folds, halving)
 
-    # split only the tuning samples into folds
-    splits = make_splits(labels, folds, val_ratio, cv_seed, val_seed, indices=indices)
+    # split only the tuning samples, then map their positions to the dataset's
+    splits = [
+        {part: indices[positions] for part, positions in split.items()}
+        for split in make_splits(labels[indices], folds, val_ratio, cv_seed, val_seed)
+    ]
     started = datetime.now()
     stamp = started.strftime("%Y%m%d_%H%M%S")
     out_dir = os.fspath(save_dir or f"tune_{model_cls.__name__}_{stamp}")

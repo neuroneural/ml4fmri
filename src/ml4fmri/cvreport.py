@@ -55,9 +55,10 @@ from accelerate import PartialState
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
-from .cv import fit_fold, make_splits, run_jobs
+from .cv import fit_fold, make_splits
 from .data import make_inputs
 from .models import MODELS as REGISTRY, cite, input_names
+from .utils import run_jobs
 
 logging.basicConfig(
     format="%(name)s %(levelname)s: %(message)s",

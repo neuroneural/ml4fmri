@@ -1,8 +1,15 @@
 """
 LR model module.
 
-Logistic regression on the lower triangle of FNC matrices, with scikit-learn. It is fit
-directly, not by the Trainer: cvbench merges the training and validation sets for it.
+Logistic regression on the lower triangle of FNC matrices, with scikit-learn. It is also the
+template for scikit-learn-style models, which cv.fit_fold fits without the Trainer, on the
+training and validation sets merged (there are no epochs to select). They hold:
+    - BIB: the paper's BibTeX
+    - __init__(input_size, output_size, **hyperparameters)
+    - predict_proba(timeseries and/or fnc) -> class probabilities: argument names are batch
+      fields (see ml4fmri.data)
+    - fit(the same inputs, labels) -> self
+    - n_params: the number of fitted weights
 """
 
 import numpy as np
@@ -40,3 +47,8 @@ class LR:
 
     def predict_proba(self, fnc):
         return self.model.predict_proba(fnc[:, self.tril[0], self.tril[1]])
+
+    @property
+    def n_params(self):
+        """Count the fitted weights."""
+        return int(self.model.coef_.size)
