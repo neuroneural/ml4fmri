@@ -15,7 +15,7 @@ from accelerate.utils import (
 )
 from omegaconf import OmegaConf
 
-from .metrics import Meter
+from .metrics import Meter, Metric
 from .utils import CheckpointWriter, GPUMonitor, RunLog, arg_names, measure_resources, pick
 
 
@@ -43,14 +43,14 @@ class Trainer:
     optimizer : torch.optim.Optimizer
         Optimizer built on model.parameters().
     loss : callable
-        Loss on each batch, taking its inputs from the batch by argument name, e.g.
-        model.criterion(logits, label). It returns:
-            - a tensor: backpropagated and logged as `<set>_loss`;
-            - or a dict of terms: their sum is backpropagated and logged as `<set>_loss`,
-              and each term as `<set>_loss_<term>`. # TODO looks like a nice idea, but... it creates some slack between how things are being logged, meters provide everything that isn't loss, right? maybe we should give option only to pass loss that returns backprop loss, not a dict, and compute loss components in the meters if needed. this way the logic will be a bit more restricted, and thus simpler to look through.
-        A plain torch loss needs a lambda naming the fields it takes, e.g.
-        lambda logits, label: F.cross_entropy(logits, label). To log a value without
-        backpropagating it, e.g. an unweighted term, make it a metric.
+        Loss on each batch: one tensor, backpropagated and logged as `<set>_loss`.
+            - It takes its inputs from the batch by argument name, e.g. model.criterion(logits,
+              label); a plain torch loss needs a lambda naming them, e.g.
+              lambda logits, label: F.cross_entropy(logits, label).
+            - It is logged as a batch mean, averaged per sample; a metric named "loss"
+              replaces that, e.g. Metric(per_batch_fn=lambda loss, index: loss / len(index))
+              for a loss with reduction="sum".
+            - Loss terms, or any value to log without backpropagating it, go in metrics.
     epochs : int
         Maximum number of epochs to run.
     logdir : str, optional
@@ -110,13 +110,13 @@ class Trainer:
             valid_loaders = {"valid": valid_loaders}
         self.loaders = {"train": train_loader, **valid_loaders}
         self.forward_inputs = arg_names(model.forward)  # the batch fields forward() takes
-        if not self.forward_inputs: # TODO is it just checking if forward acceops any arguments? I think we can relax it, let user pass models that take no input.
-            raise ValueError("forward() needs named arguments: the batch fields it takes")
         self.optimizer = optimizer
         self.scheduler_fn = scheduler_fn
         self.loss, self.loss_inputs = loss, arg_names(loss)
         self.metrics = metrics or {}
-        self.meter = Meter(self.metrics)  # running values of a pass: metrics and the loss
+        # running values of a pass: the metrics, and the loss averaged as a batch mean,
+        # unless metrics has its own "loss"
+        self.meter = Meter({"loss": Metric(per_batch_fn=lambda loss: loss), **self.metrics})
 
         self.epochs = epochs
         # default selection: the first validation set's loss, or the last epoch without one
@@ -195,7 +195,8 @@ class Trainer:
             - selection: load that selection's best checkpoint first, e.g. "valid_loss";
               by default, the current weights are used;
             - keep: names of the values to return, fields or outputs; by default, what the
-              loss and metrics take, so that evaluate() can score them.
+              loss and metrics take, so that evaluate() can score them. Pass it e.g. as
+              ["logits"] for data without labels, or to add outputs such as "cls".
         The values always include "index", the samples' positions in the loader's dataset;
         loader.dataset.ids[values["index"]] can be used to map to their ids (see make_loader).
 
@@ -204,10 +205,11 @@ class Trainer:
         """
         self._load_best(selection)
 
-        # by default, keep what evaluate() needs: the loss and metric inputs
+        # by default, keep what evaluate() needs: the loss and metric inputs, but not the
+        # loss itself, which evaluate() recomputes
         if keep is None:
             metric_inputs = [name for metric in self.metrics.values() for name in metric.inputs]
-            keep = [*self.loss_inputs, *metric_inputs]
+            keep = [name for name in [*self.loss_inputs, *metric_inputs] if name != "loss"]
         meter = Meter(collect=keep)
         self._run_loader(self._prepare_eval_loader(loader), meter, with_loss=False)
         return meter.rows
@@ -220,9 +222,9 @@ class Trainer:
         device = self.accelerator.device
         batch = {name: torch.as_tensor(array, device=device) for name, array in values.items()}
         with torch.no_grad():
-            _, loss_values = self._compute_loss(batch)
+            batch["loss"] = self._compute_loss(batch)
         self.meter.reset()
-        self.meter.update(batch, loss_values)
+        self.meter.update(batch)
         self.meter.sync()
         return self.meter.compute()
 
@@ -239,7 +241,7 @@ class Trainer:
             self.model, self.optimizer, train
         )
 
-        # prepare eval loaders split without padding, so no sample is scored twice
+        # prepare eval loaders (split without padding, so no sample is scored twice)
         self.accelerator.even_batches = False
         valid = [self._prepare_eval_loader(loader) for loader in valid]
         self.loaders = dict(zip(self.loaders, [train, *valid]))
@@ -288,7 +290,7 @@ class Trainer:
         Run the model over a prepared loader, add every batch to `meter` and return its scores:
         the loss (and its terms) and the metrics, over all samples and processes.
             - train: also backpropagate and step the optimizer and scheduler;
-            - with_loss: compute the loss and add it to the meter.
+            - with_loss: compute the loss and add it to the batch, where the meter logs it.
         """
         self.model.train(train)
         meter.reset()
@@ -304,7 +306,9 @@ class Trainer:
                     raise ValueError(f"outputs {sorted(batch.keys() & outputs.keys())} "
                                      "have the names of batch fields")
                 batch.update(outputs)
-                loss, loss_values = self._compute_loss(batch) if with_loss else (None, {})
+                if with_loss:
+                    loss = self._compute_loss(batch)
+                    batch["loss"] = loss  # the meter logs it like a "mean" metric
 
             # backward and steps when training
             if train:
@@ -314,19 +318,20 @@ class Trainer:
                     self.scheduler.step()
                 self.optimizer.zero_grad()
 
-            # add the batch and its loss values, detached, to the meter
-            meter.update(*recursively_apply(torch.Tensor.detach, (batch, loss_values)))
+            # add the batch, with its loss, detached, to the meter
+            meter.update(recursively_apply(torch.Tensor.detach, batch))
 
         # combine over processes, then score
         meter.sync(self.accelerator)
         return meter.compute()
 
     def _compute_loss(self, batch):
-        """Return the loss on a batch and its values to log: the total and each named term."""
+        """Return the loss on a batch: one tensor, to backpropagate."""
         loss = self.loss(*pick(batch, self.loss_inputs, needed_by="the loss"))
-        terms = loss if isinstance(loss, dict) else {}
-        loss = sum(terms.values()) if terms else loss
-        return loss, {"loss": loss, **{f"loss_{name}": term for name, term in terms.items()}}
+        if not isinstance(loss, torch.Tensor):
+            raise TypeError(f"the loss must return one tensor, not {type(loss).__name__}; "
+                            "log loss terms as metrics")
+        return loss
 
     def _update_bests(self, row):
         """Track each selection's best epoch; save the improved selections' weights."""

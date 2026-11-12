@@ -20,79 +20,88 @@ from .utils import arg_names, pick
 
 class Metric:
     """
-    A metric of named batch values (dataset fields and model outputs): its function, the
-    names it takes, and how a pass combines it over batches and processes (its mode).
+    A metric of named batch values (dataset fields and model outputs), computed by one or
+    two functions; which ones it has decides how a pass combines it:
+        - per_batch_fn only ("mean"): returns a batch average, e.g. accuracy; averaged over
+          all samples, batches and processes.
+        - per_set_fn only ("gather"): runs once on all samples, collected from every batch
+          and process, e.g. AUC.
+        - both ("sum"): per_batch_fn returns values to add up, e.g. [squared error sum,
+          count]; added up over batches and processes, then per_set_fn(totals), e.g. RMSE.
+    The logged value comes from per_set_fn, or from per_batch_fn when it is alone: a number,
+    logged as `<set>_<name>`, or a dict of numbers, logged as `<set>_<key>`. `inputs`
+    default to the names of the first function's required arguments.
 
-    Modes:
-        "mean":   does fn(*inputs) on each batch; averaged over samples, batches and
-                  processes (e.g. accuracy).
-        "gather": collects inputs from all batches and processes; fn(*inputs) once on 
-                  all samples (e.g. AUC).
-        "sum":    for metrics built from counts, e.g. IoU from a confusion matrix. On each # TODO let's think of a different simpler example that will exemplify this mode to explain it quickly  (preferably in 2 lines max, as the modes above)
-                  batch, per_batch(*inputs) counts that batch (its unnormalized confusion
-                  matrix); the counts are added up over batches and processes, and fn(total
-                  counts) runs once per pass, as numpy. Exact like "gather", while keeping
-                  only the counts, not the outputs.
-    fn returns a number, logged as `<set>_<name>`, or a dict of numbers, logged as
-    `<set>_<key>` ("gather" and "sum" modes # TODO only in these modes? what if we want to return a couple of values for mean? hust asking how it works, maybe it's a good thing to make them equal). `inputs` default to the names of fn's required
-    arguments (per_batch's in "sum" mode).
-
-    Example: Metric(miou, mode="sum", per_batch=confusion), with confusion(logits, mask)
-    returning a [classes, classes] tensor of pixel counts and miou(counts) a number.
+    Examples (inputs are batch fields and model outputs, by argument name):
+        - accuracy, averaged over samples:
+              Metric(per_batch_fn=lambda logits, label: (logits.argmax(1) == label).float().mean())
+        - correct predictions, counted over the set (the same values, summed):
+              Metric(per_batch_fn=lambda logits, label: (logits.argmax(1) == label).sum(), per_set_fn=int)
+        - AUC, on all samples at once (as numpy arrays):
+              Metric(per_set_fn=lambda logits, label: roc_auc_score(
+                  label, softmax(logits, axis=1)[:, 1]))
+        - RMSE, from squared errors and counts added up over batches:
+              Metric(per_batch_fn=lambda prediction, target: torch.stack(
+                  [((prediction - target) ** 2).sum(), target.new_tensor(target.numel())]),
+                  per_set_fn=lambda totals: (totals[0] / totals[1]) ** 0.5)
+        - several scores at once, as a dict logged by its keys (<set>_accuracy, <set>_auc,
+          <set>_f1_macro, ...), on all samples like AUC:
+              Metric(per_set_fn=classification)
 
     A Meter keeps the running values of metrics over a pass.
     """
 
-    def __init__(self, fn, inputs=None, mode="mean", per_batch=None):
-        if mode not in ("mean", "gather", "sum"):
-            raise ValueError(f"mode must be 'mean', 'gather' or 'sum', got {mode!r}")
-        if (mode == "sum") != (per_batch is not None):
-            raise ValueError("per_batch goes with mode='sum', and only with it")
-        self.fn, self.mode, self.per_batch = fn, mode, per_batch
-        self.inputs = list(inputs) if inputs is not None else arg_names(per_batch or fn)
+    def __init__(self, *, per_batch_fn=None, per_set_fn=None, inputs=None):
+        if per_batch_fn is None and per_set_fn is None:
+            raise ValueError("a Metric needs per_batch_fn, per_set_fn or both")
+        self.per_batch_fn, self.per_set_fn = per_batch_fn, per_set_fn
+        self.inputs = list(inputs) if inputs is not None else arg_names(per_batch_fn or per_set_fn)
 
 
 class Meter:
     """
-    Data structure for keeping track of metrics and loss over a dataloader pass.
-    It collects and manages running values for the metrics and the loss, kept in two ways:
-        - added up over batches and processes, like the loss and "mean" values times batch size,
-          and "sum" counts (loss_sums, metric_sums);
-        - collected as rows: the fields "gather" metrics take, the `collect` names and
-          "index" (row_fields). # TODO this explanation will need a bit of clarification too once I understand modes and how we'll handle loss
-    A pass on a dataloader calls reset(), update(batch, loss_values) for each batch, sync(accelerator), then
-    compute(). After sync(), `rows` holds one numpy row per sample.
+    Data structure for keeping track of metrics over a dataloader pass (the trainer adds the
+    loss as one of them). It keeps their running values in two ways:
+        - added up over batches and processes (metric_sums): per_batch_fn results, times
+          batch size when per_batch_fn is alone (to be averaged);
+        - collected as rows (row_fields): the fields that per_set_fn takes when it is alone,
+          the `collect` names (extra fields to return, as predict() does) and "index".
+    A pass on a dataloader calls reset(), update(batch) for each batch, sync(accelerator),
+    then compute(). After sync(), `rows` holds one numpy row per sample.
     """
 
     def __init__(self, metrics=None, collect=()):
         self.metrics = metrics or {}
-        gathered = {name for metric in self.metrics.values() if metric.mode == "gather"
+        gathered = {name for metric in self.metrics.values() if metric.per_batch_fn is None
                     for name in metric.inputs}
         self.row_fields = sorted({*gathered, *collect, "index"}) if gathered or collect else []
         self.reset()
 
     def reset(self):
         """Clear the running values, before a pass."""
-        self.n_samples, self.loss_sums, self.metric_sums, self.rows = 0, {}, {}, []
+        self.n_samples, self.metric_sums, self.rows = 0, {}, []
 
-    def update(self, batch, loss_values=None):
-        """Add a batch of named tensors, with "index", and the loss values computed on it."""
+    @torch.no_grad()  # metrics may read the weights, e.g. an L1 term; no graph to keep
+    def update(self, batch):
+        """Add a batch of named tensors, with "index", to the running values."""
         index = pick(batch, ["index"], needed_by="the meter")[0]
         self.n_samples += len(index)
 
-        # add up the loss and "mean" values, weighted by batch size, and "sum" counts
-        for key, value in (loss_values or {}).items():
-            self.loss_sums[key] = self.loss_sums.get(key, 0) + value.float() * len(index)
+        # add up per_batch_fn values; alone, they are batch means, weighted by batch size
         for name, metric in self.metrics.items():
-            if metric.mode == "gather":
+            if metric.per_batch_fn is None:  # per_set_fn alone: its fields are collected below
                 continue
             inputs = pick(batch, metric.inputs, needed_by=f"metric {name}")
-            if metric.mode == "mean":
-                value = torch.as_tensor(metric.fn(*inputs), dtype=torch.float32)
-                value = value.to(index.device) * len(index)
-            else:
-                value = metric.per_batch(*inputs)
-            self.metric_sums[name] = self.metric_sums.get(name, 0) + value
+            value = metric.per_batch_fn(*inputs)
+            if metric.per_set_fn is not None:  # values to add up as they are, e.g. counts
+                self.metric_sums[name] = self.metric_sums.get(name, 0) + value
+                continue
+
+            # a batch mean is a number, or a dict of numbers averaged one by one
+            sums = self.metric_sums.setdefault(name, {})
+            for key, number in (value.items() if isinstance(value, dict) else [(name, value)]):
+                number = torch.as_tensor(number, dtype=torch.float32, device=index.device)
+                sums[key] = sums.get(key, 0) + number * len(index)
 
         # collect the fields to gather
         if self.row_fields:
@@ -103,9 +112,7 @@ class Meter:
         """Combine the running values over processes (given an accelerator); rows become numpy."""
         if accelerator is not None:
             n_samples = torch.tensor(float(self.n_samples), device=accelerator.device)
-            n_samples, self.loss_sums, self.metric_sums = accelerator.reduce(
-                [n_samples, self.loss_sums, self.metric_sums], "sum"
-            )
+            n_samples, self.metric_sums = accelerator.reduce([n_samples, self.metric_sums], "sum")
             self.n_samples = n_samples.item()
         if not self.rows:
             return
@@ -122,15 +129,16 @@ class Meter:
         self.rows = recursively_apply(lambda t: t.cpu().numpy()[first_rows], rows)
 
     def compute(self):
-        """Return the scores: the loss values and "mean" metrics per sample, the others by fn."""
-        scores = {key: (total / self.n_samples).item() for key, total in self.loss_sums.items()}
+        """Return the scores: averaged metrics per sample, the others by per_set_fn."""
+        scores = {}
         for name, metric in self.metrics.items():
-            if metric.mode == "mean":
-                value = (self.metric_sums[name] / self.n_samples).item()
-            elif metric.mode == "sum":
-                value = metric.fn(self.metric_sums[name].cpu().numpy())
-            else:
-                value = metric.fn(*[self.rows[key] for key in metric.inputs])
+            if metric.per_batch_fn is None:  # on all collected samples
+                value = metric.per_set_fn(*[self.rows[key] for key in metric.inputs])
+            elif metric.per_set_fn is None:  # batch means, averaged per sample
+                sums = self.metric_sums[name]
+                value = {key: (total / self.n_samples).item() for key, total in sums.items()}
+            else:  # on the added-up values
+                value = metric.per_set_fn(self.metric_sums[name].cpu().numpy())
 
             # numbers go by the metric's name, dicts by their keys
             for key, v in (value.items() if isinstance(value, dict) else [(name, value)]):
@@ -140,7 +148,9 @@ class Meter:
         return scores
 
 
-def compute_clf_metrics(y_prob, y_pred, y_true, compute_auc=True, compute_confusion=True): #TODO I renamed this function to clf specific. is it a good idea for later (when we add more regression and other problems) or not? update it elsewhere in code?
+def compute_classification_metrics(
+    y_prob, y_pred, y_true, compute_auc=True, compute_confusion=True
+):
     """
     Compute accuracy, balanced accuracy, AUC (one-vs-rest macro for multiclass), macro F1,
     and optionally confusion counts.
@@ -181,9 +191,11 @@ def confusion_counts(y_pred, y_true, n_classes):
 
 
 def classification(logits, label, confusion=False):
-    """Compute metrics from logits ("gather" mode in the Trainer): softmax, then compute_metrics."""
+    """Compute classification metrics from logits (softmax first), e.g. in "gather" mode."""
     probs = softmax(np.asarray(logits, dtype=np.float64), axis=1)
-    return compute_metrics(probs, probs.argmax(1), label, compute_confusion=confusion)
+    return compute_classification_metrics(
+        probs, probs.argmax(1), label, compute_confusion=confusion
+    )
 
 
 def from_predictions(predictions, by=("model", "fold", "selection"), confusion=False):
@@ -197,6 +209,8 @@ def from_predictions(predictions, by=("model", "fold", "selection"), confusion=F
     for key, group in df.groupby(list(by)):
         probs = group[p_cols].to_numpy()
         y_true = group["y_true"].to_numpy()
-        metrics = compute_metrics(probs, probs.argmax(1), y_true, compute_confusion=confusion)
+        metrics = compute_classification_metrics(
+            probs, probs.argmax(1), y_true, compute_confusion=confusion
+        )
         rows.append({**dict(zip(by, key)), **metrics})
     return pd.DataFrame(rows)
