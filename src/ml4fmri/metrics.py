@@ -198,6 +198,22 @@ def classification(logits, label, confusion=False):
     )
 
 
+def prediction_rows(selection, sample_indices, labels, probs):
+    """
+    Tabulate one selection's predictions, a row per sample; from_predictions reads them back.
+    Columns: selection, sample_index (into the whole dataset), y_true, y_pred, p_0..p_{C-1}.
+    """
+    rows = pd.DataFrame({
+        "selection": selection,
+        "sample_index": np.asarray(sample_indices),
+        "y_true": np.asarray(labels).astype(int),
+        "y_pred": probs.argmax(1),
+    })
+    for c in range(probs.shape[1]):
+        rows[f"p_{c}"] = probs[:, c]
+    return rows
+
+
 def from_predictions(predictions, by=("model", "fold", "selection"), confusion=False):
     """
     Recompute metrics per group from predictions (a DataFrame or a CSV path, e.g.

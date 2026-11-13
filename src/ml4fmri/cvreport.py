@@ -158,7 +158,7 @@ def cvbench(
         [("valid_loss", "min"), ("valid_auc", "max")].
     devices : GPU ids for parallel (model, fold) fits, one worker process per GPU; None runs
         the fits one by one in this process.
-    sample_ids : unique ids (B,) logged with the predictions; default: positions.
+    sample_ids : unique ids (B,) logged with the predictions; default: sample indices.
     save_dir : results directory; default ./cvbench_<timestamp>/, False keeps results in memory.
     save_checkpoints : keep each fit's best-weight checkpoints.
     trainer_kwargs : extra Trainer arguments, e.g. mixed_precision="bf16", compile=True.
@@ -254,7 +254,7 @@ def cvbench(
             LOGGER.warning(f"HIGH DIM FNC: Given input time series with {D} features, the FNC matrices derived for FNC models will have {D*D} elements")
 
 
-    # split samples into folds: train/valid/test positions per fold
+    # split samples into folds: train/valid/test sample indices per fold
     splits = make_splits(labels, n_folds, val_ratio, cv_seed, val_seed)
     if devices is not None and state.num_processes > 1:
         raise ValueError("devices= starts its own workers; run plain python, not torchrun")
@@ -345,7 +345,8 @@ def cvbench(
         test_logs.append(pd.DataFrame(result["tests"]).assign(
             **stamp, n_params=result["n_params"], minutes=result["minutes"]))
         predictions = pd.concat(result["predictions"], ignore_index=True).assign(**stamp)
-        predictions.insert(0, "sample_id", sample_ids[predictions.pop("position").to_numpy()])
+        sample_indices = predictions.pop("sample_index").to_numpy()
+        predictions.insert(0, "sample_id", sample_ids[sample_indices])
         prediction_logs.append(predictions)
 
         # rewrite the CSVs after every fit, so a crash keeps the finished folds

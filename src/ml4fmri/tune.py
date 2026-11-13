@@ -91,9 +91,9 @@ def tune(
     sign = 1 if mode == "min" else -1
     budgets = _budgets(folds, halving)
 
-    # split only the tuning samples, then map their positions to the dataset's
+    # split only the tuning samples, then map back to sample indices in the dataset
     splits = [
-        {part: indices[positions] for part, positions in split.items()}
+        {part: indices[subset_indices] for part, subset_indices in split.items()}
         for split in make_splits(labels[indices], folds, val_ratio, cv_seed, val_seed)
     ]
     started = datetime.now()
