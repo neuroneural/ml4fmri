@@ -143,6 +143,9 @@ class Trainer:
         logdir = logdir or os.path.join("logs", time.strftime("%Y%m%d_%H%M%S"))
         self.logdir = broadcast_object_list([logdir])[0]
 
+        # predict() may come before any fit(), e.g. on a past run's checkpoints
+        self.prepared, self.loaded = False, None
+
     def fit(self):
         """Train all epochs (or until early stop); return the report on best epochs."""
         self._setup()
@@ -192,8 +195,9 @@ class Trainer:
         Run the model on a loader and return named values, {name: numpy array}, one row per
         sample.
             - loader: any loader of dict batches, e.g. a test set's;
-            - selection: load that selection's best checkpoint first, e.g. "valid_loss";
-              by default, the current weights are used;
+            - selection: load that selection's best checkpoint first, e.g. "valid_loss", from
+              logdir/checkpoints: this run's, or a past run's without fit(); by default, the
+              current weights are used;
             - keep: names of the values to return, fields or outputs; by default, what the
               loss and metrics take, so that evaluate() can score them. Pass it e.g. as
               ["logits"] for data without labels, or to add outputs such as "cls".
@@ -203,6 +207,7 @@ class Trainer:
         Under torchrun, every process must call predict(), as they split the loader and gather
         the rows.
         """
+        self._prepare()  # if fit() hasn't
         self._load_best(selection)
 
         # by default, keep what evaluate() needs: the loss and metric inputs, but not the
@@ -234,19 +239,7 @@ class Trainer:
 
     def _setup(self):
         """Fit objects to the hardware, build the scheduler, reset run state, open run files."""
-        # adapt to the hardware: model and optimizer to the device (DDP-wrapped if several
-        # processes), train loader split across them, padded to equal length (DDP syncs each step)
-        train, *valid = self.loaders.values()
-        self.model, self.optimizer, train = self.accelerator.prepare(
-            self.model, self.optimizer, train
-        )
-
-        # prepare eval loaders (split without padding, so no sample is scored twice)
-        self.accelerator.even_batches = False
-        valid = [self._prepare_eval_loader(loader) for loader in valid]
-        self.loaders = dict(zip(self.loaders, [train, *valid]))
-        if self.compile:  # after DDP wrapping, as PyTorch recommends
-            self.model = torch.compile(self.model)
+        self._prepare()
 
         # build the LR scheduler on this process's share of train batches; not passed to
         # prepare(), which would step it num_processes times per call
@@ -284,6 +277,26 @@ class Trainer:
                 self.monitor = GPUMonitor(self.accelerator.device)
             except Exception as error:  # e.g. no nvidia-ml-py; never fail a run for it
                 self.log.line(f"GPU utilization and power not logged: {error}")
+
+    def _prepare(self):
+        """Fit the model, optimizer and loaders to the hardware, once: in fit() or predict()."""
+        if self.prepared:
+            return
+
+        # adapt to the hardware: model and optimizer to the device (DDP-wrapped if several
+        # processes), train loader split across them, padded to equal length (DDP syncs each step)
+        train, *valid = self.loaders.values()
+        self.model, self.optimizer, train = self.accelerator.prepare(
+            self.model, self.optimizer, train
+        )
+
+        # prepare eval loaders (split without padding, so no sample is scored twice)
+        self.accelerator.even_batches = False
+        valid = [self._prepare_eval_loader(loader) for loader in valid]
+        self.loaders = dict(zip(self.loaders, [train, *valid]))
+        if self.compile:  # after DDP wrapping, as PyTorch recommends
+            self.model = torch.compile(self.model)
+        self.prepared = True
 
     def _run_loader(self, loader, meter, train=False, with_loss=True):
         """
@@ -364,7 +377,7 @@ class Trainer:
     def _load_best(self, selection):
         """Load a selection's best weights from disk, unless they're already loaded."""
         if selection is not None and selection != self.loaded:
-            path = self.writer.path(f"best_{selection}")
+            path = os.path.join(self.logdir, "checkpoints", f"best_{selection}.pt")
             weights = torch.load(path, map_location="cpu", weights_only=True)
             self._unwrapped_model().load_state_dict(weights)
             self.loaded = selection

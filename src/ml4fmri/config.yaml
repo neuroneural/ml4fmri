@@ -1,74 +1,47 @@
-# Every key here is read by train.py. If you add one, wire it up or drop it.
-
-defaults:
-  - override hydra/job_logging: stdout  # no train.log; python logging goes to stdout
-
-hydra:
-  output_subdir: null    # no .hydra/ logs
-  run: {dir: .}          # no outputs/<date>/<time>/
+# Package defaults for cv.Experiment: a user config is merged over this file.
+# Every key here is read by Experiment; if you add one, wire it up or drop it.
+# Nothing is derived from the data: sizes and batch fields are set here or by the caller.
 
 data:
-  name: dummy            # a module in src/datasets/; its default_HPs() holds the default params
-  params: {}             # override any default_HPs() key, e.g. +data.params.n_samples=500
+  name: null             # a dataset class by dotted path, built with params; null: passed in code
+  params: {}             # the dataset's arguments
+  inputs: [timeseries]   # batch fields the model takes (its forward's arguments)
+  targets: [label]       # batch fields its loss and metrics compare the outputs with
 
-experiment:
-  name: test             # name for logs; logs land in <paths.logdir>/<name>/fold_N
-  epochs: 60             # total number of training epochs
-  batch_size: 8          # number of samples per step, PER RANK
-  cv_folds: 10           # number of cross-validation folds
-  target_folds: null     # which folds THIS job runs, e.g. [0,1]; null = all of them
-  valid_ratio: 0.2       # of the training part of each fold
-
-  cv_seed: 42            # seed for fold assignment, i.e. which samples are the test set
-  train_val_seed: 42     # seed for train/valid slice inside a fold
-  sampler_seed: 42       # seed for data order within an epoch
-  
-  selection: [loss, auc]   # valid metrics (loss, accuracy, auc, auc_weighted) that each pick a best
-                           # epoch; the first one's model is tested, the rest only save weights
-  test_every_epoch: False  # also test after every epoch: gives test_* in _epoch_.csv and all test scores per selection
-  paths:
-    logdir: ./logs       # path to the directory where logs will be stored
-    init_weights: null   # checkpoint to initialise the model from (not a run resume)
-
-  resume: False          # skip finished folds, continue an interrupted one from its last epoch
-  save_state: True       # per-epoch state.last.pth, for mid-fold resume
-  cudnn_benchmark: True  # autotune conv kernels; volumes are fixed-size
-  bf16: True             # bf16 autocast; weights and optimizer stay fp32
-  channels_last: True    # channels_last_3d memory layout for the convs
-  compile: True          # torch.compile: slower start, faster steps
+splits:
+  strata: [label]        # dataset variables kept in proportion in every part; several combine
+  groups: null           # a dataset variable kept whole, e.g. site # TODO what if its not null, but n_folds is not null either, what effect does it have?
+  n_folds: 10            # number of folds; with groups, null leaves one group out per fold
+  val_ratio: 0.2         # share of each fold's train leftover that goes to valid
+  cv_seed: 42            # seed for which samples are each fold's test part
+  val_seed: 42           # seed for which samples are each fold's valid part
 
 model:
-  name: resnet3d         # a module in src/models/; its default_HPs() holds the defaults
-  init_seed: 42          # identical model init across folds and ranks (null = random)
-  params: {}             # override any default_HPs() key, e.g. +model.params.dropout=0.2
+  name: null             # a MODELS key or a model class by dotted path; null: passed in code
+  params: {}             # its __init__ arguments, input_size and output_size included
 
 optimizer:
-  base_lr: 0.008
-  scale_lr: True         # max_lr = base_lr * sqrt(world_size), Adam's scaling rule
+  name: AdamW             # a torch.optim class, or one by dotted path # TODO let's make AdamW the default. review models, replace adam with it if they don't have weight decay, and update the docs that AdamW is the default optimizer (if we have entries on that anywhere). for models that do use weight decay: list them and tell if they are freindly with adamW
+  params: {}             # its arguments; with Adam, over the model's OPTIMIZER (its paper's)
 
-loader:
-  train:
-    num_workers: 12
-    prefetch_factor: 4
-    persistent_workers: True
-    prefetches: 2        # BatchPrefetchLoaderWrapper depth; 0 disables it (needed on CPU)
-  eval:
-    num_workers: 12
-    prefetch_factor: 4
-    persistent_workers: True
-    prefetches: 2
+scheduler:
+  name: null             # the LR schedule: onecycle, cosine, a dotted path, or null for none # TODO let's use CosineAnnealingLR by default
+  params: {}             # its arguments, e.g. pct_start: 0.2
 
-wandb:                   # needs `pip install wandb`; one run per fold
-  project: null          # wandb project; null keeps wandb off entirely
-  entity: null           # team or user; null = your wandb default
-  name: null             # run name; null = experiment.name, matching the log folder
+experiment:
+  epochs: 200
+  patience: null         # stop after this many epochs without improvement; null never stops # TODO waht about 0 patience? does it stop on any positive delta?
+  batch_size: 64
+  selection: [[valid_loss, min]]  # valid columns that pick best epochs; each is tested
+  metrics: []            # what to score: METRICS names, or Metric objects by dotted path # TODO maybe we cen add it as input to the expdriment too?
+  predictions: outputs   # the test table: outputs (a column per value) or classification # TODO explain to me what thesed tables are, I don't think I had an idea for them in my design, so Im not sure how they function. give example for some simple dummy classification or something
+  seed: 42               # seeds initial weights and batch order; fold k uses seed + k
+  folds: null            # which folds run() fits; null = all
+  logdir: null           # runs land in <logdir>/fold_NN; null = a temporary one per fold
+  keep_checkpoints: true # keep each fold's checkpoints after testing, for test() to reload # TODO mdoel checkpoints, or 
+  verbose: false        # TODO what's verbose contol, what berhavior exactly?
+  trainer: {}            # other Trainer arguments, e.g. mixed_precision: bf16, compile: true
 
-runtime:                 # filled in by train.py at startup; not for hand editing
-  fold_idx: null
-  world_size: null
-  n_channels: null       # read off the dataset; the model's in_channels defaults to it
-  n_classes: null        # distinct labels in the dataset; the model's n_classes defaults to it
-  max_lr: null           # base_lr after scale_lr
-  resume_runner: null    # checkpoint an interrupted fold is continuing from
-
-stream_log: True         # tee each fold's stdout into fold_<i>/more/run.log
+runtime:                 # filled per fit and saved in config.yaml; not for hand editing
+  fold: null            # TODO explain what they do in code still, its a good reference.
+  seed: null
