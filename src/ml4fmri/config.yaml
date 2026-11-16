@@ -10,8 +10,8 @@ data:
 
 splits:
   strata: [label]        # dataset variables kept in proportion in every part; several combine
-  groups: null           # a dataset variable kept whole, e.g. site # TODO what if its not null, but n_folds is not null either, what effect does it have?
-  n_folds: 10            # number of folds; with groups, null leaves one group out per fold
+  groups: null           # a dataset variable used for leave one group out (needs n_folds: null)
+  n_folds: 10            # number of stratified folds; null with groups
   val_ratio: 0.2         # share of each fold's train leftover that goes to valid
   cv_seed: 42            # seed for which samples are each fold's test part
   val_seed: 42           # seed for which samples are each fold's valid part
@@ -21,27 +21,29 @@ model:
   params: {}             # its __init__ arguments, input_size and output_size included
 
 optimizer:
-  name: AdamW             # a torch.optim class, or one by dotted path # TODO let's make AdamW the default. review models, replace adam with it if they don't have weight decay, and update the docs that AdamW is the default optimizer (if we have entries on that anywhere). for models that do use weight decay: list them and tell if they are freindly with adamW
-  params: {}             # its arguments; with Adam, over the model's OPTIMIZER (its paper's)
+  name: AdamW            # a torch.optim class, or one by dotted path
+  params: {}             # its arguments; with AdamW or Adam, over the model's paper settings
 
 scheduler:
-  name: null             # the LR schedule: onecycle, cosine, a dotted path, or null for none # TODO let's use CosineAnnealingLR by default
-  params: {}             # its arguments, e.g. pct_start: 0.2
+  name: cosine           # the LR schedule: cosine, onecycle, a dotted path, or null for none
+  params: {}             # its arguments, e.g. warmup: 0.1
 
 experiment:
   epochs: 200
-  patience: null         # stop after this many epochs without improvement; null never stops # TODO waht about 0 patience? does it stop on any positive delta?
+  patience: null         # stop after this many epochs without improvement; null or 0 never stops # TODO waht about 0 patience? does it stop on any positive delta?
   batch_size: 64
   selection: [[valid_loss, min]]  # valid columns that pick best epochs; each is tested
-  metrics: []            # what to score: METRICS names, or Metric objects by dotted path # TODO maybe we cen add it as input to the expdriment too?
-  predictions: outputs   # the test table: outputs (a column per value) or classification # TODO explain to me what thesed tables are, I don't think I had an idea for them in my design, so Im not sure how they function. give example for some simple dummy classification or something
+  metrics: []            # what to score: METRICS names or Metrics by dotted path; more via metrics=
+  predictions: null      # values tabulated per test sample (predictions.csv); null: all, []: none
   seed: 42               # seeds initial weights and batch order; fold k uses seed + k
   folds: null            # which folds run() fits; null = all
   logdir: null           # runs land in <logdir>/fold_NN; null = a temporary one per fold
   keep_checkpoints: true # keep each fold's checkpoints after testing, for test() to reload # TODO mdoel checkpoints, or 
-  verbose: false        # TODO what's verbose contol, what berhavior exactly?
+  verbose: false         # TODO what's verbose contol, what berhavior exactly?
   trainer: {}            # other Trainer arguments, e.g. mixed_precision: bf16, compile: true
 
-runtime:                 # filled per fit and saved in config.yaml; not for hand editing
-  fold: null            # TODO explain what they do in code still, its a good reference.
-  seed: null
+# records, not settings: each fold's config.yaml gets them, and nothing reads them back
+runtime:                 # set by Experiment when it builds a fold's Trainer
+  fold: null             # the fold's index in the splits (its folder: fold_NN)
+  seed: null             # the fold's seed: experiment.seed + fold
+run: {}                  # facts the Trainer adds: processes, device, versions, parameters, samples

@@ -1,11 +1,9 @@
 """
 Cross-validation building blocks shared by cvbench and tuning:
     - make_splits: folds of sample indices, stratified, grouped or leaving one group out;
-    - resolve: flat params routed to the model, optimizer, scheduler and trainer;
-    - fit_fold: one model fit and tested on one fold, for any task;
-    - fit_classification_fold: fit_fold set up for classification, as cvbench and tune run it;
     - Experiment: a command center for one model's cross-validation on a dataset, set up by
-      a config (config.yaml): split, train, test, fit and run its folds.
+      a config (config.yaml): split, train, test, fit and run its folds;
+    - dotted_config: a config from dotted keys, the way cvbench params and tune trials set it.
 """
 
 import importlib
@@ -22,24 +20,21 @@ import pandas as pd
 import torch
 from accelerate.utils import set_seed
 from omegaconf import OmegaConf
-from sklearn.model_selection import (
-    LeaveOneGroupOut, StratifiedGroupKFold, StratifiedKFold, StratifiedShuffleSplit,
-)
+from sklearn.model_selection import LeaveOneGroupOut, StratifiedKFold, StratifiedShuffleSplit
 from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, OneCycleLR, SequentialLR
 
-from .metrics import (
-    METRICS, PREDICTION_TABLES, Meter, Metric, classification, classification_table,
-    confusion_counts, output_table,
-)
+from .metrics import METRICS, Meter, Metric, output_table
 from .models import MODELS
 from .trainer import Trainer
 from .utils import arg_names, pick, run_jobs
 
-# package defaults that an experiment config is merged over
+# package defaults that an experiment config is merged over; a key they lack raises (a
+# typo), except in the sections of free-form arguments
 DEFAULTS = OmegaConf.load(os.path.join(os.path.dirname(__file__), "config.yaml"))
-
-# trainer settings of cv runs, with their defaults (see resolve)
-CV_TRAINING_DEFAULTS = {"epochs": 200, "patience": 30, "batch_size": 64}
+OmegaConf.set_struct(DEFAULTS, True)
+for section in ("data.params", "model.params", "optimizer.params", "scheduler.params",
+                "experiment.trainer", "run"):
+    OmegaConf.set_struct(OmegaConf.select(DEFAULTS, section), False)
 
 
 def make_splits(strata, *, groups=None, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42):
@@ -49,9 +44,9 @@ def make_splits(strata, *, groups=None, n_folds=10, val_ratio=0.2, cv_seed=42, v
         - strata: what every part keeps in proportion, one value per sample: labels, binned
           regression targets, or rows of several variables (e.g. label and site), each
           distinct row a stratum;
-        - groups: what to keep whole, one value per sample (e.g. site): test parts are then
-          whole groups, n_folds of them balanced by strata, or one group per fold with
-          n_folds=None (leave one group out);
+        - groups: what to keep whole, one value per sample (e.g. site): each fold then tests
+          one group (leave one group out), with n_folds=None; for folds of several whole
+          groups, pass ready splits instead;
         - val_ratio: the share of the rest that goes to valid, stratified by sample.
     """
     strata = np.asarray(strata)
@@ -59,14 +54,15 @@ def make_splits(strata, *, groups=None, n_folds=10, val_ratio=0.2, cv_seed=42, v
         strata = np.unique(strata, axis=0, return_inverse=True)[1].ravel()
     samples = np.arange(len(strata))
 
-    # test parts: stratified folds, grouped folds, or one group each
+    # test parts: stratified folds, or one group each
     if groups is None:
         fold_splitter = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=cv_seed)
     elif n_folds is None:
         fold_splitter = LeaveOneGroupOut()
     else:
-        fold_splitter = StratifiedGroupKFold(
-            n_splits=n_folds, shuffle=True, random_state=cv_seed
+        raise ValueError(
+            "groups leave one group out per fold, so n_folds must be None (null); for folds "
+            "of several whole groups, pass ready splits"
         )
     valid_splitter = StratifiedShuffleSplit(
         n_splits=1, test_size=val_ratio, random_state=val_seed
@@ -126,243 +122,15 @@ def cosine(optimizer, total_steps, warmup=0.0, min_factor=0.0):
 SCHEDULERS = {"onecycle": onecycle, "cosine": cosine}
 
 
-def resolve(model_cls, params=None):
+def dotted_config(params):
     """
-    Route flat params, e.g. a cvbench params entry or a tune trial, to the trainer, optimizer,
-    scheduler and model; fit_fold builds each from the returned settings. For example for params:
-        {
-            "hidden_size": 128,       # model
-            "lr": 1e-3,               # optimizer
-            "scheduler": "onecycle",  # scheduler
-            "pct_start": 0.2,         # scheduler: onecycle's argument
-            "epochs": 100,            # trainer
-        }
-    Each place takes:
-        - trainer: epochs, patience, batch_size (defaults in CV_TRAINING_DEFAULTS)
-        - optimizer: Adam's arguments (lr, weight_decay, ...), over the model's OPTIMIZER
-        - scheduler: a SCHEDULERS name ("none" for none), plus its function's arguments
-        - model: everything else, checked against its __init__
-    A prefix sets the place explicitly, e.g. "model.dropout" or "optimizer.lr"; a flat name
-    that fits two places raises.
+    Build a config from dotted keys, as cvbench params and tune trials give them, e.g.
+    {"experiment.epochs": 100, "optimizer.params.lr": 1e-3}.
     """
-    params = dict(params or {})
-    scheduler_name = params.pop("scheduler", None)
-    schedule = SCHEDULERS[scheduler_name] if scheduler_name not in (None, "none") else None
-
-    # list the names each place takes; the model's come from its __init__
-    model_args = inspect.signature(model_cls.__init__).parameters
-    open_ended = any(p.kind is p.VAR_KEYWORD for p in model_args.values())
-    named = {k for k, p in model_args.items() if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)}
-    places = {
-        "trainer": set(CV_TRAINING_DEFAULTS),
-        "optimizer": set(inspect.signature(torch.optim.Adam).parameters) - {"params"},
-        "scheduler": set(list(inspect.signature(schedule).parameters)[2:]) if schedule else set(),
-        "model": named - {"self", "input_size", "output_size"},
-    }
-
-    # route each param by its prefix, or to the one place its flat name fits (default: model)
-    routed = {place: {} for place in places}
+    config = OmegaConf.create()
     for key, value in params.items():
-        place, _, arg = key.rpartition(".")
-        if not place:
-            matches = [p for p, names in places.items() if arg in names]
-            if len(matches) > 1:
-                raise ValueError(
-                    f"{arg!r} fits {matches}; prefix it, e.g. '{matches[0]}.{arg}'"
-                )
-            place = matches[0] if matches else "model"
-        if place not in places:
-            raise ValueError(f"unknown prefix in {key!r}; use one of {list(places)}")
-        routed[place][arg] = value
-
-    # reject names a place doesn't take; a model with **kwargs takes any
-    for place, args in routed.items():
-        unknown = sorted(set(args) - places[place])
-        if unknown and not (place == "model" and open_ended):
-            who = model_cls.__name__ if place == "model" else place
-            raise ValueError(f"{who} takes no params {unknown}")
-
-    trainer = routed["trainer"]
-    settings = {key: trainer.get(key, default) for key, default in CV_TRAINING_DEFAULTS.items()}
-    settings["optimizer"] = {**getattr(model_cls, "OPTIMIZER", {}), **routed["optimizer"]}
-    settings["scheduler"] = (
-        {"name": scheduler_name, **routed["scheduler"]} if schedule else None
-    )
-    settings["scheduler_fn"] = partial(schedule, **routed["scheduler"]) if schedule else None
-    settings["model"] = routed["model"]
-    return settings
-
-
-# TODO could we possibly simplify code organization by creating a class for running experiment with given model, 
-# loader factory, and the other stuff needed for trainer parameters? 
-# that would also use some of these inputs to derive default metrics and add them to custom input metrics, and other things like that derivieable by default.
-# maybe also give it handle over CV splits and stratification? and we can manage it with omegafonf cfg at this level, it's high enough for us not to care about reusability, it is our toolkit like the report class (also let's make a separate file for it, or more like move cvbench to its own file). it seems to me that after such reorganization I will have thiat class here, cvreport in its file, and cvbench as a wrapper. is it feasible? investigate code
-def fit_fold( 
-    make_model,
-    loader_for,
-    split,
-    *,
-    make_optimizer,
-    epochs,
-    batch_size=64,
-    patience=None,
-    scheduler_fn=None,
-    metrics=None,
-    predictions=None,
-    selection=(("valid_loss", "min"),),
-    seed=0,
-    logdir=None,
-    keep_checkpoints=True,
-    verbose=False,
-    config=None,
-    **trainer_kwargs,
-):
-    """
-    Fit one model on one fold and test it, for any task: torch models with the Trainer,
-    scikit-learn-style ones on train and valid merged. It returns plain results and writes
-    nothing outside the Trainer's logdir.
-        - make_model: returns a fresh model, called after seeding, e.g.
-          partial(meanMLP, input_size, n_classes, hidden_size=128);
-        - loader_for: loader_for(sample_indices, batch_size, shuffle=False) returns a loader
-          over those samples: dict batches with the model's inputs, its targets and "index",
-          and dataset.ids mapping "index" to sample indices. data.array_loaders builds it
-          for arrays in memory; any source works, e.g. MongoDB;
-        - split: sample indices per part, "train", "valid" and "test" (make_splits);
-        - make_optimizer: make_optimizer(parameters) returns the optimizer, e.g.
-          partial(torch.optim.Adam, lr=1e-3);
-        - batch_size: the loaders' batch size;
-        - metrics: what to score on each pass and on the test part; the model's loss terms
-          are added;
-        - predictions: predictions(values) tabulates predict's values on the test part, a row
-          per sample; default metrics.output_table, a column per value;
-        - seed: seeds this fit (initial weights, shuffling);
-        - keep_checkpoints: keep the checkpoints after testing (also the Trainer's save_last);
-        - epochs, patience, scheduler_fn, selection, logdir, verbose, config, trainer_kwargs:
-          the Trainer's; logdir defaults to a temporary one, deleted at the end.
-    Returns a dict:
-        - history: the epoch rows;
-        - tests: per selection, its best epoch's valid scores and the test scores;
-        - predictions: per selection, the test table, with selection and sample_index first;
-        - n_params, minutes.
-    """
-    started = time.time()
-    set_seed(seed)
-    model = make_model()
-    predictions = predictions or output_table
-    if not hasattr(model, "forward"):  # scikit-learn-style: fit and predict
-        return _fit_sklearn(
-            model, loader_for, split, batch_size, metrics, predictions, selection, started
-        )
-
-    # a loader over one part of this fold (train, valid, test)
-    def loader(part, shuffle=False):
-        return loader_for(split[part], batch_size, shuffle)
-
-    # no logdir given: log to a temporary directory, deleted at the end (all processes use rank 0's)
-    tmp_logdir = tempfile.mkdtemp(prefix="ml4fmri_") if logdir is None else None
-    logdir = logdir or tmp_logdir
-
-    # log the loss terms too, for models whose loss has several
-    metrics = dict(metrics or {})
-    if hasattr(model, "loss_terms"):
-        metrics["loss_terms"] = Metric(per_batch_fn=model.loss_terms)
-
-    trainer = Trainer(
-        model, loader("train", shuffle=True), loader("valid"),
-        optimizer=make_optimizer(model.parameters()),
-        loss=model.criterion,
-        metrics=metrics,
-        epochs=epochs,
-        patience=patience,
-        scheduler_fn=scheduler_fn,
-        selection=selection,
-        logdir=logdir,
-        ddp_kwargs=getattr(model, "DDP", None),
-        save_last=keep_checkpoints,
-        verbose=verbose,
-        config=config,
-        **trainer_kwargs,
-    )
-    report = trainer.fit()
-    result = {
-        "history": trainer.history,
-        "tests": [],
-        "predictions": [],
-        "n_params": sum(p.numel() for p in model.parameters()),
-    }
-
-    # test each selection's best weights on the test part
-    test_loader = loader("test")
-    for selection_metric, best in report["bests"].items():
-        # no best epoch when the valid metric was NaN in every epoch (e.g. a loss that
-        # diverged from the start), so no checkpoint to test
-        if best["epoch"] is None:
-            continue
-        values = trainer.predict(test_loader, selection=selection_metric)
-        test_scores = trainer.evaluate(values)
-        valid_scores = {k: v for k, v in best["row"].items() if k.startswith("valid_")}
-        result["tests"].append({
-            "selection": selection_metric,
-            "epoch": best["epoch"],
-            "epochs_run": report["epochs_run"],
-            **valid_scores,
-            **{f"test_{k}": v for k, v in test_scores.items()},
-        })
-
-        # tabulate the predictions, by sample index (the test loader's ids)
-        sample_indices = test_loader.dataset.ids[values["index"]]
-        table = _predictions_table(predictions, values, selection_metric, sample_indices)
-        result["predictions"].append(table)
-
-    # clean up once all processes are done: checkpoints (unless kept) and the temporary logdir
-    trainer.accelerator.wait_for_everyone()
-    if trainer.accelerator.is_main_process and not keep_checkpoints:
-        shutil.rmtree(os.path.join(trainer.logdir, "checkpoints"), ignore_errors=True)
-    if tmp_logdir is not None:
-        shutil.rmtree(tmp_logdir, ignore_errors=True)
-    result["minutes"] = round((time.time() - started) / 60, 3)
-    return result
-
-
-def fit_classification_fold(
-    model, loader_for, split, input_size, n_classes, params=None, seed=0, **kwargs
-):
-    """
-    Fit a classification model on one fold, as cvbench and tune do: resolve its params, run
-    fit_fold with the classification metric and table, then add each test's confusion counts.
-        - model: a model name (a MODELS key) or class;
-        - input_size, n_classes: the model's input and output sizes;
-        - params: flat hyperparameters (see resolve), e.g. {"lr": 1e-3, "epochs": 100};
-        - seed, kwargs: fit_fold's other arguments (selection, logdir, keep_checkpoints, ...).
-    """
-    model_cls = MODELS[model] if isinstance(model, str) else model
-    settings = resolve(model_cls, params)
-    result = fit_fold(
-        partial(model_cls, input_size, n_classes, **settings["model"]),
-        loader_for,
-        split,
-        make_optimizer=partial(torch.optim.Adam, **settings["optimizer"]),
-        epochs=settings["epochs"],
-        batch_size=settings["batch_size"],
-        patience=settings["patience"],
-        scheduler_fn=settings["scheduler_fn"],
-        metrics={"classification": Metric(per_set_fn=classification)},
-        predictions=classification_table,
-        seed=seed,
-        config={
-            "model_class": model_cls.__name__,
-            "params": params,
-            "seed": seed,
-            **{k: v for k, v in settings.items() if k != "scheduler_fn"},
-        },
-        **kwargs,
-    )
-
-    # each test's confusion counts, from its predictions table
-    for test_row, table in zip(result["tests"], result["predictions"]):
-        counts = confusion_counts(table["y_pred"], table["y_true"], n_classes)
-        test_row.update({f"test_{k}": v for k, v in counts.items()})
-    return result
+        OmegaConf.update(config, key, value, merge=True)
+    return config
 
 
 class Experiment:
@@ -378,7 +146,7 @@ class Experiment:
     files, plus tests.csv and predictions.csv.
     """
 
-    def __init__(self, config, dataset=None, model=None, splits=None):
+    def __init__(self, config, dataset=None, model=None, metrics=None, splits=None):
         """
         Merge the config over the package defaults, then set up what every fold uses: the
         dataset, the model, how it's trained and tested, and the folds. The config records
@@ -388,6 +156,8 @@ class Experiment:
               shuffle, fields), e.g. data.ArrayDataset; how batches are fetched is its own
               job (e.g. one database query per batch); default: data.name built with params;
             - model: a model class, e.g. one defined in your script; default: model.name;
+            - metrics: {name: Metric} to score besides those experiment.metrics names, e.g.
+              ones defined in your script; the config records their names;
             - splits: ready folds; default: made by split().
         """
         if isinstance(config, (str, os.PathLike)):
@@ -415,9 +185,9 @@ class Experiment:
         config.model.params = _with_defaults(model, params, "model")
         self.model_cls = model
 
-        # its optimizer (with Adam, over the model's paper settings) and LR schedule
+        # its optimizer (with Adam or AdamW, over the model's paper settings) and LR schedule
         self.optimizer_cls = _lookup(config.optimizer.name, vars(torch.optim), "optimizer")
-        if self.optimizer_cls is torch.optim.Adam:
+        if self.optimizer_cls in (torch.optim.Adam, torch.optim.AdamW):
             model_settings = getattr(model, "OPTIMIZER", {})
             config.optimizer.params = OmegaConf.merge(model_settings, config.optimizer.params)
         self.schedule = None
@@ -426,12 +196,15 @@ class Experiment:
             params = OmegaConf.to_container(config.scheduler.params)
             config.scheduler.params = _with_defaults(self.schedule, params, "scheduler")
 
-        # what to score (checked here, built in each fit, as Metric objects may hold lambdas,
-        # which can't travel to workers), and how to tabulate test predictions
-        self._metrics()
-        self.predictions = _lookup(
-            config.experiment.predictions, PREDICTION_TABLES, "predictions table"
-        )
+        # what to score: the metrics experiment.metrics names, plus those passed in, which
+        # the config records by name
+        metrics = dict(metrics or {})
+        names = list(config.experiment.metrics)
+        config.experiment.metrics = names + [name for name in metrics if name not in names]
+        self.metrics = {
+            name.rpartition(".")[2]: metrics.get(name) or _lookup(name, METRICS, "metric")
+            for name in config.experiment.metrics
+        }
 
         # the folds: ready ones, or made as the splits section says
         if splits is None:
@@ -479,7 +252,8 @@ class Experiment:
             - tests: a row per selection: its best epoch, valid scores and each part's
               scores, prefixed by the part's name, e.g. test_auc;
             - predictions: a table with a row per selection, part and sample: selection,
-              part, sample_index, then the columns of the experiment.predictions table.
+              part, sample_index, then the values experiment.predictions lists, a column per
+              entry (metrics.output_table); empty when it lists none.
         """
         # the run's best epochs: the trainer's, or from the summary its fit() wrote
         if trainer is not None:
@@ -503,6 +277,8 @@ class Experiment:
 
         # test each selection's best weights on each part; no best epoch when the valid
         # metric was NaN in every epoch (e.g. a diverged loss), so nothing to test
+        names = self.config.experiment.predictions  # values to tabulate; None: all
+        tabulate = names is None or len(names) > 0
         tests, tables = [], []
         for selection_metric, best in bests.items():
             if best["epoch"] is None:
@@ -516,19 +292,19 @@ class Experiment:
                 row.update({f"{part}_{k}": v for k, v in trainer.evaluate(values).items()})
 
                 # tabulate the predictions, by sample index (the loader's ids)
-                sample_indices = loader.dataset.ids[values["index"]]
-                table = _predictions_table(
-                    self.predictions, values, selection_metric, sample_indices
-                )
-                table.insert(1, "part", part)
-                tables.append(table)
+                if tabulate:
+                    sample_indices = loader.dataset.ids[values["index"]]
+                    tables.append(_predictions_table(
+                        values, names, selection_metric, part, sample_indices
+                    ))
             tests.append(row)
         predictions = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
 
-        # write both tables from one process
+        # write the tables from one process
         if trainer.accelerator.is_main_process:
             pd.DataFrame(tests).to_csv(os.path.join(trainer.logdir, "tests.csv"), index=False)
-            predictions.to_csv(os.path.join(trainer.logdir, "predictions.csv"), index=False)
+            if tabulate:
+                predictions.to_csv(os.path.join(trainer.logdir, "predictions.csv"), index=False)
         return {"tests": tests, "predictions": predictions}
 
     def fit(self, fold):
@@ -541,7 +317,6 @@ class Experiment:
         settings = self.config.experiment
 
         # scikit-learn-style models: one fit on train and valid merged, tested on "test" only
-        # until _fit_sklearn tests every part (with cvbench's move to Experiment)
         if not hasattr(self.model_cls, "forward"):
             split = self.splits[fold]
             parts = [part for part in split if part.startswith("test")]
@@ -552,11 +327,11 @@ class Experiment:
             set_seed(settings.seed + fold)
             model = self.model_cls(**OmegaConf.to_container(self.config.model.params))
             result = _fit_sklearn(
-                model, self._loader_for, split, settings.batch_size, self._metrics(),
-                self.predictions, OmegaConf.to_container(settings.selection), started,
+                model, self._loader_for, split, settings.batch_size, self.metrics,
+                settings.predictions, OmegaConf.to_container(settings.selection), started,
             )
-            predictions = pd.concat(result["predictions"], ignore_index=True)
-            predictions.insert(1, "part", "test")
+            tables = result["predictions"]
+            predictions = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
             return {**result, "predictions": predictions}
 
         # torch models: train, then test, in the fold's folder or a temporary one
@@ -595,7 +370,7 @@ class Experiment:
         model = self.model_cls(**config["model"]["params"])
 
         # score the config's metrics, plus the loss terms of models whose loss has several
-        metrics = self._metrics()
+        metrics = dict(self.metrics)
         if hasattr(model, "loss_terms"):
             metrics["loss_terms"] = Metric(per_batch_fn=model.loss_terms)
 
@@ -621,13 +396,6 @@ class Experiment:
             **settings["trainer"],
         )
 
-    def _metrics(self):
-        """Look up the metrics experiment.metrics names, keyed by their last name part."""
-        return {
-            name.rpartition(".")[2]: _lookup(name, METRICS, "metric")
-            for name in self.config.experiment.metrics
-        }
-
     def _loader_for(self, sample_indices, batch_size, shuffle=False):
         """Build a loader over some samples, with the batch fields the data section lists."""
         fields = [*self.config.data.inputs, *self.config.data.targets]
@@ -639,9 +407,7 @@ class Experiment:
         return os.path.join(logdir, f"fold_{fold:02d}") if logdir else None
 
 
-def _fit_sklearn(
-    model, loader_for, split, batch_size, metrics, predictions, selection, started
-):
+def _fit_sklearn(model, loader_for, split, batch_size, metrics, names, selection, started): # TODO I think maybe it would be better to create a child class based on the Experiment that would redefine some functions to specifically be compatible with the sklearn style models. does it make sense to organize it like that, are we winning anything in clarity/organization?
     """
     Fit a scikit-learn-style model on train and valid merged, as it has no epochs to select.
     Its samples are read into arrays through loader_for; its fit, predict and criterion take
@@ -693,17 +459,25 @@ def _fit_sklearn(
             "selection": selection_metric, "epoch": 0, "epochs_run": 1,
             **{f"test_{k}": v for k, v in test_scores.items()},
         })
-        table = _predictions_table(predictions, test_values, selection_metric, sample_indices)
-        result["predictions"].append(table)
+        if names is None or len(names) > 0:
+            result["predictions"].append(_predictions_table(
+                test_values, names, selection_metric, "test", sample_indices
+            ))
     result["minutes"] = round((time.time() - started) / 60, 3)
     return result
 
 
-def _predictions_table(predictions, values, selection_metric, sample_indices):
-    """Tabulate one selection's test predictions, with selection and sample_index first."""
-    table = predictions(values)
+def _predictions_table(values, names, selection_metric, part, sample_indices):
+    """
+    Tabulate one test's predicted values, a row per sample: those `names` lists (None: all),
+    after selection, part and sample_index.
+    """
+    if names is not None:
+        values = dict(zip(names, pick(values, names, needed_by="experiment.predictions")))
+    table = output_table(values)
     table.insert(0, "selection", selection_metric)
-    table.insert(1, "sample_index", np.asarray(sample_indices))
+    table.insert(1, "part", part)
+    table.insert(2, "sample_index", np.asarray(sample_indices))
     return table
 
 

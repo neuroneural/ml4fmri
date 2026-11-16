@@ -7,6 +7,8 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, StackDataset
 
+from .utils import pick
+
 
 def zscore(x, axis=1, eps=1e-8):
     """Z-score along `axis` (time, for [batch, time, features])."""
@@ -60,3 +62,33 @@ def make_loader(fields, batch_size=64, shuffle=False, ids=None):
     if len(dataset.ids) != n_samples:
         raise ValueError(f"{len(dataset.ids)} ids for {n_samples} samples")
     return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)
+
+
+class ArrayDataset:
+    """
+    Samples held in memory as named arrays, one row per sample, as an Experiment reads them:
+        - variable(name): one variable's values, e.g. labels or sites for the splits;
+        - loader_for(sample_indices, batch_size, shuffle, fields): a loader over those samples
+          whose batches hold the named fields and "index" (make_loader).
+    Arrays pickle, so the dataset can travel to worker processes with its experiment.
+    """
+
+    def __init__(self, **variables):
+        self.variables = {name: np.asarray(values) for name, values in variables.items()}
+        lengths = {name: len(values) for name, values in self.variables.items()}
+        if len(set(lengths.values())) > 1:
+            raise ValueError(f"variables of different lengths: {lengths}")
+
+    def __len__(self):
+        return len(next(iter(self.variables.values())))
+
+    def variable(self, name):
+        """Return one variable's values, a row per sample."""
+        return pick(self.variables, [name], needed_by="the experiment")[0]
+
+    def loader_for(self, sample_indices, batch_size, shuffle=False, fields=None):
+        """Build a loader over some samples, with the named fields (default: all)."""
+        names = list(self.variables) if fields is None else list(fields)
+        arrays = pick(self.variables, names, needed_by="the batches")
+        batch_fields = {name: array[sample_indices] for name, array in zip(names, arrays)}
+        return make_loader(batch_fields, batch_size, shuffle, ids=sample_indices)
