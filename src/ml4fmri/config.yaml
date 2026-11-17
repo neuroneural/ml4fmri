@@ -1,4 +1,4 @@
-# Package defaults for cv.Experiment: a user config is merged over this file.
+# Package defaults for experiment.Experiment: a user config is merged over this file.
 # Every key here is read by Experiment; if you add one, wire it up or drop it.
 # Nothing is derived from the data: sizes and batch fields are set here or by the caller.
 
@@ -9,6 +9,7 @@ data:
   targets: [label]       # batch fields its loss and metrics compare the outputs with
 
 splits:
+  source: config         # where folds come from: config (the keys below) or dataset (its splits())
   strata: [label]        # dataset variables kept in proportion in every part; several combine
   groups: null           # a dataset variable used for leave one group out (needs n_folds: null)
   n_folds: 10            # number of stratified folds; null with groups
@@ -20,26 +21,30 @@ model:
   name: null             # a MODELS key or a model class by dotted path; null: passed in code
   params: {}             # its __init__ arguments, input_size and output_size included
 
+loss:
+  name: null             # a function or class by dotted path or in code; null: model.criterion
+  params: {}             # its keyword arguments, e.g. gamma: 2.0
+
 optimizer:
-  name: AdamW            # a torch.optim class, or one by dotted path
+  name: AdamW            # a torch.optim class or one by dotted path, or passed in code
   params: {}             # its arguments; with AdamW or Adam, over the model's paper settings
 
 scheduler:
-  name: cosine           # the LR schedule: cosine, onecycle, a dotted path, or null for none
-  params: {}             # its arguments, e.g. warmup: 0.1
+  name: cosine           # the LR schedule: cosine, onecycle or a dotted path (or code); null: none
+  params: {}             # its arguments after (optimizer, total_steps), e.g. warmup: 0.1
 
 experiment:
   epochs: 200
-  patience: null         # stop after this many epochs without improvement; null or 0 never stops # TODO waht about 0 patience? does it stop on any positive delta?
   batch_size: 64
   selection: [[valid_loss, min]]  # valid columns that pick best epochs; each is tested
+  patience: null         # stop after this many epochs with no improvement in any selection; null or 0 never stops
   metrics: []            # what to score: METRICS names or Metrics by dotted path; more via metrics=
   predictions: null      # values tabulated per test sample (predictions.csv); null: all, []: none
   seed: 42               # seeds initial weights and batch order; fold k uses seed + k
   folds: null            # which folds run() fits; null = all
   logdir: null           # runs land in <logdir>/fold_NN; null = a temporary one per fold
-  keep_checkpoints: true # keep each fold's checkpoints after testing, for test() to reload # TODO mdoel checkpoints, or 
-  verbose: false         # TODO what's verbose contol, what berhavior exactly?
+  keep_checkpoints: true # keep each fold's best model weights after testing, for test() to reload
+  verbose: false         # print the Trainer's log lines (one per epoch); log.txt gets them anyway
   trainer: {}            # other Trainer arguments, e.g. mixed_precision: bf16, compile: true
 
 # records, not settings: each fold's config.yaml gets them, and nothing reads them back

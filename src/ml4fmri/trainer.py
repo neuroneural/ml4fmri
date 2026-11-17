@@ -1,6 +1,7 @@
 """
 Lean trainer: fit on train, track the best epochs on validation sets, log and checkpoint.
-Test evaluation happens outside, facilitated by `predict()` (raw outputs) and `evaluate()` (metrics) methods.
+Test evaluation happens outside, facilitated by `predict()` (raw outputs) and `evaluate()`
+(metrics) methods.
 Overview with diagrams: docs/trainer.md in the repository.
 """
 
@@ -31,6 +32,9 @@ class Trainer:
           timeseries), and returns a dict, e.g. {"logits": ...}, whose keys join the batch;
         - the loss and metrics take their inputs from the batch by argument name.
 
+    Curricula: before each epoch, fit() calls set_epoch(epoch) on the loss and the model when
+    they have it, e.g. to change loss weights over training.
+
     Args
     ----
     model : torch.nn.Module
@@ -50,8 +54,6 @@ class Trainer:
             - It is logged as a batch mean, averaged per sample; a metric named "loss"
               replaces that, e.g. Metric(per_batch_fn=lambda loss, index: loss / len(index))
               for a loss with reduction="sum".
-            - With set_epoch(epoch) method defined, the loss, or the model for its criterion, 
-              can change over training, e.g. its weights: fit() calls it before each epoch.
     epochs : int
         Maximum number of epochs to run.
     logdir : str, optional
@@ -75,8 +77,8 @@ class Trainer:
         DistributedDataParallel options, e.g. {"find_unused_parameters": True} for models
         with parameters that don't reach the loss (see a model's DDP attribute).
     save_last : bool
-        For resuming interrupted runs: write checkpoints/last.pt after every epoch;
-        it is deleted once fit() completes.
+        Write checkpoints/last.pt after every epoch, deleted once fit() completes; 
+        TODO later: resume not implemented yet.
     verbose : bool
         Print log lines; log.txt gets them regardless.
     config : dict or OmegaConf config, optional
@@ -192,12 +194,6 @@ class Trainer:
         self.log.json("summary.json", {**report, "minutes": minutes})
         return report
 
-    def _set_epoch(self, epoch): # TODO for trainer I think it's just a helper function, no need to be public? move it down if so.
-        """Pass the epoch to the loss and model that have set_epoch, e.g. a curriculum."""
-        for part in (self.loss, self._unwrapped_model()):
-            if hasattr(part, "set_epoch"):
-                part.set_epoch(epoch)
-
     def predict(self, loader, selection=None, keep=None):
         """
         Run the model on a loader and return named values, {name: numpy array}, one row per
@@ -225,7 +221,7 @@ class Trainer:
             keep = [name for name in [*self.loss_inputs, *metric_inputs] if name != "loss"]
         meter = Meter(collect=keep)
         self._run_loader(self._prepare_eval_loader(loader), meter, with_loss=False)
-        return meter.rows
+        return meter.sample_values
 
     def evaluate(self, values):
         """
@@ -353,6 +349,12 @@ class Trainer:
             raise TypeError(f"the loss must return one tensor, not {type(loss).__name__}; "
                             "log loss terms as metrics")
         return loss
+
+    def _set_epoch(self, epoch):
+        """Pass the epoch to the loss and model that have set_epoch, e.g. a curriculum."""
+        for part in (self.loss, self._unwrapped_model()):
+            if hasattr(part, "set_epoch"):
+                part.set_epoch(epoch)
 
     def _update_bests(self, row):
         """Track each selection's best epoch; save the improved selections' weights."""

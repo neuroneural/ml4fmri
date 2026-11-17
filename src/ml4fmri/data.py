@@ -27,7 +27,7 @@ def corrcoef(x, eps=1e-8):
     return c
 
 
-def make_inputs(data, names):
+def make_inputs(data, names): # TODO what uses this function, cvbench and its models? I think it can be moved to cvbench in this case
     """Build model inputs by name (the fields a model's forward takes), as {name: array}."""
     builders = {"timeseries": zscore, "fnc": corrcoef}
     unknown = [name for name in names if name not in builders]

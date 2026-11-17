@@ -46,7 +46,7 @@ def make_splits(strata, *, groups=None, n_folds=10, val_ratio=0.2, cv_seed=42, v
     return splits
 
 
-def check_splits(splits, n_samples): # TODO what uses this function, do we need it here? train/val/test sounds like something relevant to the experiment class
+def check_splits(splits, n_samples):
     """Check ready splits: train, valid and test parts of distinct sample indices in range."""
     for k, split in enumerate(splits):
         missing = {"train", "valid", "test"} - set(split)
