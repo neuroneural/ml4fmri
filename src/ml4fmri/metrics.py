@@ -20,17 +20,17 @@ from .utils import arg_names, pick
 
 class Metric:
     """
-    A metric of named batch values (dataset fields and model outputs), computed by one or
-    two functions; which ones it has decides how a pass combines it:
+    A metric computed from named batch values (dataset fields and model outputs).
+    It's computed by one or two functions; which ones it has decides how a pass combines it:
         - per_batch_fn only ("mean"): returns a batch average, e.g. accuracy; averaged over
           all samples, batches and processes.
         - per_set_fn only ("gather"): runs once on all samples, collected from every batch
           and process, e.g. AUC.
         - both ("sum"): per_batch_fn returns values to add up, e.g. [squared error sum,
           count]; added up over batches and processes, then per_set_fn(totals), e.g. RMSE.
-    The logged value comes from per_set_fn, or from per_batch_fn when it is alone: a number,
-    logged as `<set>_<name>`, or a dict of numbers, logged as `<set>_<key>`. `inputs`
-    default to the names of the first function's required arguments.
+    The logged value comes from per_set_fn or per_batch_fn: it can be a number,
+    logged as `<set>_<metricName>`, or a dict of numbers, logged as `<set>_<key>`. 
+    `inputs`default to the names of the first function's required arguments.
 
     Examples (inputs are batch fields and model outputs, by argument name):
         - accuracy, averaged over samples:
@@ -48,19 +48,19 @@ class Metric:
           <set>_f1_macro, ...), on all samples like AUC:
               Metric(per_set_fn=classification)
 
-    A Meter keeps the running values of metrics over a pass.
+    A Meter class below keeps the names and running values of metrics over a pass.
     """
 
     def __init__(self, *, per_batch_fn=None, per_set_fn=None, inputs=None):
         if per_batch_fn is None and per_set_fn is None:
             raise ValueError("a Metric needs per_batch_fn, per_set_fn or both")
         self.per_batch_fn, self.per_set_fn = per_batch_fn, per_set_fn
-        self.inputs = list(inputs) if inputs is not None else arg_names(per_batch_fn or per_set_fn)
+        self.inputs = list(inputs) if inputs is not None else arg_names(per_batch_fn or per_set_fn) # TODO when do we want to pass inputs in the args?
 
 
 class Meter:
     """
-    Data structure for keeping track of metrics over a dataloader pass (the trainer adds the
+    Command center for keeping track of metrics over a dataloader pass (the trainer adds the
     loss as one of them). It keeps their running values in two ways:
         - added up over batches and processes (metric_sums): per_batch_fn results, times
           batch size when per_batch_fn is alone (to be averaged);
@@ -74,7 +74,7 @@ class Meter:
         self.metrics = metrics or {}
         gathered = {name for metric in self.metrics.values() if metric.per_batch_fn is None
                     for name in metric.inputs}
-        self.row_fields = sorted({*gathered, *collect, "index"}) if gathered or collect else []
+        self.row_fields = sorted({*gathered, *collect, "index"}) if gathered or collect else [] # TODO self.row_fields and self.rows need a better name, it's not clear what it is. 
         self.reset()
 
     def reset(self):
@@ -83,7 +83,7 @@ class Meter:
 
     @torch.no_grad()  # metrics may read the weights, e.g. an L1 term; no graph to keep
     def update(self, batch):
-        """Add a batch of named tensors, with "index", to the running values."""
+        """Process metrics for a batch of tensors, adding them to the running values."""
         index = pick(batch, ["index"], needed_by="the meter")[0]
         self.n_samples += len(index)
 
@@ -94,7 +94,7 @@ class Meter:
             inputs = pick(batch, metric.inputs, needed_by=f"metric {name}")
             value = metric.per_batch_fn(*inputs)
             if metric.per_set_fn is not None:  # values to add up as they are, e.g. counts
-                self.metric_sums[name] = self.metric_sums.get(name, 0) + value
+                self.metric_sums[name] = self.metric_sums.get(name, 0) + value # TODO what if value is a tuple or a dict, can it happen? does it need special handling here?
                 continue
 
             # a batch mean is a number, or a dict of numbers averaged one by one
@@ -198,23 +198,26 @@ def classification(logits, label, confusion=False):
     )
 
 
-def prediction_rows(selection, sample_indices, labels, probs):
+def output_table(values): # TODO make this name actionable (tabulate_something?)
     """
-    Tabulate one selection's predictions, a row per sample; from_predictions reads them back.
-    Columns: selection, sample_index (into the whole dataset), y_true, y_pred, p_0..p_{C-1}.
+    Tabulate predicted values, a row per sample: a column per value, or per entry of a value
+    with several (e.g. logits_0, logits_1); "index" is left out. `values` is what
+    Trainer.predict returns: numpy arrays of the model's outputs and of the batch fields its
+    loss and metrics take, e.g. {"logits", "label", "index"}.
     """
-    rows = pd.DataFrame({
-        "selection": selection,
-        "sample_index": np.asarray(sample_indices),
-        "y_true": np.asarray(labels).astype(int),
-        "y_pred": probs.argmax(1),
-    })
-    for c in range(probs.shape[1]):
-        rows[f"p_{c}"] = probs[:, c]
-    return rows
+    columns = {}
+    for name, value in values.items():
+        if name == "index":
+            continue
+        value = np.asarray(value).reshape(len(value), -1)
+        if value.shape[1] == 1:
+            columns[name] = value[:, 0]
+        else:
+            columns.update({f"{name}_{i}": value[:, i] for i in range(value.shape[1])})
+    return pd.DataFrame(columns)
 
 
-def from_predictions(predictions, by=("model", "fold", "selection"), confusion=False):
+def from_predictions(predictions, by=("model", "fold", "selection"), confusion=False): # TODO what is using this, do we need it?
     """
     Recompute metrics per group from predictions (a DataFrame or a CSV path, e.g.
     cvbench_predictions.csv), using their y_true and p_* columns.
@@ -230,3 +233,7 @@ def from_predictions(predictions, by=("model", "fold", "selection"), confusion=F
         )
         rows.append({**dict(zip(by, key)), **metrics})
     return pd.DataFrame(rows)
+
+
+# the metric names an experiment config uses in experiment.metrics (several stack)
+METRICS = {"classification": Metric(per_set_fn=classification)}

@@ -50,7 +50,8 @@ class Trainer:
             - It is logged as a batch mean, averaged per sample; a metric named "loss"
               replaces that, e.g. Metric(per_batch_fn=lambda loss, index: loss / len(index))
               for a loss with reduction="sum".
-            - Loss terms, or any value to log without backpropagating it, go in metrics.
+            - With set_epoch(epoch) method defined, the loss, or the model for its criterion, 
+              can change over training, e.g. its weights: fit() calls it before each epoch.
     epochs : int
         Maximum number of epochs to run.
     logdir : str, optional
@@ -58,12 +59,12 @@ class Trainer:
     scheduler_fn : callable, optional
         (optimizer, total_steps) -> LR scheduler, stepped every batch.
     metrics : {name: Metric}, optional
-        Metrics for every set, train included; see Metric for the modes.
+        Metrics computed over sets (loss components, AUC, acc, etc.); see Metric for the modes.
     selection : list of (validation_metric, mode), optional
         Criteria for selecting best checkpoints, e.g. ("valid_loss", "min"), ("site2_auc", "max").
         Each selection saves its best weights so that they all can be evaluated later.
-        Default: the first validation set's loss; without validation sets, the last epoch
-        ("epoch", "max"), saved as best_epoch.pt.
+        Default: (first) validation set loss; without validation sets, the last epoch
+        ("epoch", "max").
     patience : int, optional
         Early stop once no selection improved for `patience` epochs; off by default.
     mixed_precision : str
@@ -114,8 +115,8 @@ class Trainer:
         self.scheduler_fn = scheduler_fn
         self.loss, self.loss_inputs = loss, arg_names(loss)
         self.metrics = metrics or {}
-        # running values of a pass: the metrics, and the loss averaged as a batch mean,
-        # unless metrics has its own "loss"
+        # meter stores the running values of a pass: the metrics, and the batch-mean loss,
+        # unless metrics has its own "loss" defined
         self.meter = Meter({"loss": Metric(per_batch_fn=lambda loss: loss), **self.metrics})
 
         self.epochs = epochs
@@ -153,6 +154,7 @@ class Trainer:
 
         for epoch in range(self.epochs):
             start = time.time()
+            self._set_epoch(epoch)  # e.g. a loss-weight curriculum
 
             # train, then score each validation set
             row = {"epoch": epoch, "lr": self.optimizer.param_groups[0]["lr"]}
@@ -189,6 +191,12 @@ class Trainer:
         minutes = round((time.time() - self.started) / 60, 2)
         self.log.json("summary.json", {**report, "minutes": minutes})
         return report
+
+    def _set_epoch(self, epoch): # TODO for trainer I think it's just a helper function, no need to be public? move it down if so.
+        """Pass the epoch to the loss and model that have set_epoch, e.g. a curriculum."""
+        for part in (self.loss, self._unwrapped_model()):
+            if hasattr(part, "set_epoch"):
+                part.set_epoch(epoch)
 
     def predict(self, loader, selection=None, keep=None):
         """

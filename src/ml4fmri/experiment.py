@@ -1,11 +1,12 @@
 """
-Cross-validation building blocks shared by cvbench and tuning:
-    - make_splits: folds of sample indices, stratified, grouped or leaving one group out;
-    - Experiment: a command center for one model's cross-validation on a dataset, set up by
-      a config (config.yaml): split, train, test, fit and run its folds;
+One model's cross-validation on a dataset, set up by a config (config.yaml):
+    - Experiment: a command center that splits, trains, tests and runs its folds;
+    - onecycle, cosine: LR schedules that scheduler.name picks;
     - dotted_config: a config from dotted keys, the way cvbench params and tune trials set it.
+Its folds come from splits.py (make_splits, check_splits).
 """
 
+import copy
 import importlib
 import inspect
 import json
@@ -20,11 +21,11 @@ import pandas as pd
 import torch
 from accelerate.utils import set_seed
 from omegaconf import OmegaConf
-from sklearn.model_selection import LeaveOneGroupOut, StratifiedKFold, StratifiedShuffleSplit
 from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, OneCycleLR, SequentialLR
 
 from .metrics import METRICS, Meter, Metric, output_table
 from .models import MODELS
+from .splits import check_splits, make_splits
 from .trainer import Trainer
 from .utils import arg_names, pick, run_jobs
 
@@ -32,62 +33,9 @@ from .utils import arg_names, pick, run_jobs
 # typo), except in the sections of free-form arguments
 DEFAULTS = OmegaConf.load(os.path.join(os.path.dirname(__file__), "config.yaml"))
 OmegaConf.set_struct(DEFAULTS, True)
-for section in ("data.params", "model.params", "optimizer.params", "scheduler.params",
-                "experiment.trainer", "run"):
+for section in ("data.params", "model.params", "loss.params", "optimizer.params",
+                "scheduler.params", "experiment.trainer", "run"):
     OmegaConf.set_struct(OmegaConf.select(DEFAULTS, section), False)
-
-
-def make_splits(strata, *, groups=None, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42):
-    """
-    Split samples into folds, each a dict of sample indices: "test", and "train"/"valid"
-    carved from the rest of the fold.
-        - strata: what every part keeps in proportion, one value per sample: labels, binned
-          regression targets, or rows of several variables (e.g. label and site), each
-          distinct row a stratum;
-        - groups: what to keep whole, one value per sample (e.g. site): each fold then tests
-          one group (leave one group out), with n_folds=None; for folds of several whole
-          groups, pass ready splits instead;
-        - val_ratio: the share of the rest that goes to valid, stratified by sample.
-    """
-    strata = np.asarray(strata)
-    if strata.ndim > 1:  # several variables: one stratum per distinct row
-        strata = np.unique(strata, axis=0, return_inverse=True)[1].ravel()
-    samples = np.arange(len(strata))
-
-    # test parts: stratified folds, or one group each
-    if groups is None:
-        fold_splitter = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=cv_seed)
-    elif n_folds is None:
-        fold_splitter = LeaveOneGroupOut()
-    else:
-        raise ValueError(
-            "groups leave one group out per fold, so n_folds must be None (null); for folds "
-            "of several whole groups, pass ready splits"
-        )
-    valid_splitter = StratifiedShuffleSplit(
-        n_splits=1, test_size=val_ratio, random_state=val_seed
-    )
-
-    splits = []
-    for rest, test in fold_splitter.split(samples, strata, groups):
-        train, valid = next(valid_splitter.split(rest, strata[rest]))
-        splits.append({"train": rest[train], "valid": rest[valid], "test": test})
-    return splits
-
-
-def check_splits(splits, n_samples):
-    """Check ready splits: train, valid and test parts of distinct sample indices in range."""
-    for k, split in enumerate(splits):
-        missing = {"train", "valid", "test"} - set(split)
-        if missing:
-            raise ValueError(f"split {k} has no {sorted(missing)} part")
-        parts = [np.asarray(split[part]) for part in ("train", "valid", "test")]
-        indices = np.concatenate(parts)
-        in_range = indices.min() >= 0 and indices.max() < n_samples
-        if len(np.unique(indices)) < len(indices) or not in_range:
-            raise ValueError(
-                f"split {k}: its parts must hold distinct sample indices below {n_samples}"
-            )
 
 
 # ===== LR schedules, stepped every batch =====
@@ -122,7 +70,7 @@ def cosine(optimizer, total_steps, warmup=0.0, min_factor=0.0):
 SCHEDULERS = {"onecycle": onecycle, "cosine": cosine}
 
 
-def dotted_config(params):
+def dotted_config(params): # TODO why do we need it, maybe we can make cvbench and tune give omegaconf? seems like an unnecessary step, but I might be missing something
     """
     Build a config from dotted keys, as cvbench params and tune trials give them, e.g.
     {"experiment.epochs": 100, "optimizer.params.lr": 1e-3}.
@@ -136,33 +84,64 @@ def dotted_config(params):
 class Experiment:
     """
     A command center for one model's cross-validation on a dataset, set up by a config whose
-    sections config.yaml describes: data, splits, model, optimizer, scheduler, experiment.
+    sections config.yaml describes: data, splits, model, loss, optimizer, scheduler, experiment.
+    It needs a dataset and a model, either in input args or in the config; 
+    the other inputs are optional: they can be derived from model or dataset, 
+    or from the config's defaults (see __init__).
+
     Its tools, each usable on its own:
-        - split(): make the folds from the dataset's per-sample variables; # TODO what arguments it gets? or it makes it based in the passed config, with all the numbers and strata? what will it do if we pass satellites dataset?
-        - train(fold): train a fresh model on the fold's train part, selecting on valid; # TODO what is fold here, int of the cv fold? how will it handle satellites dataset, is fold required there?
+        - split(): make the folds, from the dataset's per-sample variables or by the dataset;
+        - train(fold): train a fresh model on the fold's train part, selecting on valid;
         - test(fold): test each selection's best weights on the fold's test parts;
-        - fit(fold): train and test one fold; run(devices): fit the folds, one worker per GPU.
+        - fit(fold): train and test one fold; 
+        - run(devices): fit the folds, one worker per GPU.
+        # TODO let's rethink what methods our experiment class needs to expose? I can see how the functions above combine into one another, 
+        # so maybe some of them can be dropped/we can change what they do/return. its main thing should be running train and then 
+        # test with train/test splits (like the case with satellites experiments
+        # cross-validation and the following split functionality made aware of the dataset is nice, so its worth keeping in some way.
+        # how can we organize it?
+
     With experiment.logdir, each fold logs to its fold_NN folder: the Trainer's
     files, plus tests.csv and predictions.csv.
     """
 
-    def __init__(self, config, dataset=None, model=None, metrics=None, splits=None):
+    def __init__(
+        self, config, dataset=None, model=None, loss=None, optimizer=None, scheduler=None,
+        metrics=None, splits=None,
+    ):
         """
-        Merge the config over the package defaults, then set up what every fold uses: the
-        dataset, the model, how it's trained and tested, and the folds. The config records
-        what gets built, with the defaults of its params.
-            - config: a YAML path, a dict or an OmegaConf object;
-            - dataset: has len(), variable(name) and loader_for(sample_indices, batch_size,
-              shuffle, fields), e.g. data.ArrayDataset; how batches are fetched is its own
-              job (e.g. one database query per batch); default: data.name built with params;
-            - model: a model class, e.g. one defined in your script; default: model.name;
-            - metrics: {name: Metric} to score besides those experiment.metrics names, e.g.
-              ones defined in your script; the config records their names;
-            - splits: ready folds; default: made by split().
+        Merge the config over the package defaults, then set up what every fold uses. Each
+        input comes in code or by name in the config, which records what gets built and its
+        params' defaults.
+            - config: a YAML path, a dict or an OmegaConf object.
+        Required, in code or in the config:
+            - dataset: has loader_for(samples, batch_size, shuffle, fields), e.g.
+              data.ArrayDataset; how batches are fetched is its job (e.g. one database query
+              per batch); also variable(name) for folds made from the config, len() to check
+              ready ones, or splits() with splits.source: dataset; or data.name;
+            - model: a model class, e.g. one defined in your script; or model.name.
+        Optional, in code or in the config; otherwise the config's defaults and the required
+        inputs decide them:
+            - loss: a function of outputs and batch fields, e.g. loss(logits, label), or a
+              class of such losses, built per fold (e.g. a curriculum, with set_epoch);
+              default: loss.name, else each fold's model.criterion;
+            - optimizer: an optimizer class; default: optimizer.name (AdamW), over the model's
+              paper settings;
+            - scheduler: a function (optimizer, total_steps, **params) returning an LR
+              scheduler stepped every batch, e.g. your own curriculum; default: scheduler.name;
+            - metrics: {name: Metric} besides those experiment.metrics names; the model's loss
+              terms join them while its own loss is used;
+            - splits: ready folds; default: split() makes them, from the dataset's variables
+              or by the dataset.
         """
         if isinstance(config, (str, os.PathLike)):
             config = OmegaConf.load(config)
         self.config = config = OmegaConf.merge(DEFAULTS, config)
+
+        # the config and inputs as given, which with_config() copies set up again
+        self.given_config = copy.deepcopy(config)
+        self.given_inputs = {"model": model, "loss": loss, "optimizer": optimizer,
+                             "scheduler": scheduler, "metrics": metrics}
 
         # the dataset: passed in, or built by name; the config records what was built
         if dataset is None:
@@ -177,22 +156,29 @@ class Experiment:
         self.dataset = dataset
 
         # the model class: passed in, or found by name; its params over their defaults
-        if model is None:
-            model = _lookup(config.model.name, MODELS, "model")
-        else:
-            config.model.name = f"{model.__module__}.{model.__qualname__}"
+        self.model_cls = _pick(config.model, model, MODELS, "model")
+        if self.model_cls is None:
+            raise ValueError("pass a model class, or name it in model.name")
         params = OmegaConf.to_container(config.model.params)
-        config.model.params = _with_defaults(model, params, "model")
-        self.model_cls = model
+        config.model.params = _with_defaults(self.model_cls, params, "model")
 
-        # its optimizer (with Adam or AdamW, over the model's paper settings) and LR schedule
-        self.optimizer_cls = _lookup(config.optimizer.name, vars(torch.optim), "optimizer")
+        # its loss: passed in, found by name, or None for each fold's model.criterion
+        self.loss_fn = _pick(config.loss, loss, {}, "loss")
+        if self.loss_fn is not None:
+            params = OmegaConf.to_container(config.loss.params)
+            config.loss.params = _with_defaults(self.loss_fn, params, "loss")
+
+        # its optimizer (with Adam or AdamW, over the model's paper settings)
+        self.optimizer_cls = _pick(config.optimizer, optimizer, vars(torch.optim), "optimizer")
+        if self.optimizer_cls is None:
+            raise ValueError("pass an optimizer class, or name it in optimizer.name")
         if self.optimizer_cls in (torch.optim.Adam, torch.optim.AdamW):
-            model_settings = getattr(model, "OPTIMIZER", {})
+            model_settings = getattr(self.model_cls, "OPTIMIZER", {})
             config.optimizer.params = OmegaConf.merge(model_settings, config.optimizer.params)
-        self.schedule = None
-        if config.scheduler.name:
-            self.schedule = _lookup(config.scheduler.name, SCHEDULERS, "scheduler")
+
+        # its LR schedule, if any
+        self.schedule = _pick(config.scheduler, scheduler, SCHEDULERS, "scheduler")
+        if self.schedule is not None:
             params = OmegaConf.to_container(config.scheduler.params)
             config.scheduler.params = _with_defaults(self.schedule, params, "scheduler")
 
@@ -206,28 +192,73 @@ class Experiment:
             for name in config.experiment.metrics
         }
 
-        # the folds: ready ones, or made as the splits section says
+        # the folds: ready ones, checked when they hold sample indices, or made by split()
         if splits is None:
             self.split()
         else:
-            check_splits(splits, len(dataset)) # TODO what does it do, make it more or less compatible with the satellite dataset structure with custom splits? satellites also have multiple test dataloaders, will this code handle this?
+            if config.splits.source == "config":
+                check_splits(splits, len(dataset))
             self.splits = splits
 
-    def split(self, **overrides):
+    def with_config(self, overrides):
         """
-        Make the folds from the dataset's per-sample variables, as the splits section says;
-        keyword overrides update it first, e.g. split(groups="site", n_folds=None) to leave
-        one site out per fold. Returns the folds, also kept as self.splits.
+        Return a copy with dotted config overrides, e.g. {"optimizer.params.lr": 1e-3}, set up
+        again from the config as given, e.g. for one tuning trial:
+            - it keeps the dataset, the folds and the inputs passed in code; names are looked
+              up again, with their own defaults, e.g. scheduler.name: onecycle;
+            - overriding data.name, data.params, splits or a passed input's name raises.
+        """
+        kept = ["data.name", "data.params", "splits"] + [
+            f"{name}.name" for name in ("model", "loss", "optimizer", "scheduler")
+            if self.given_inputs[name] is not None
+        ]
+        clashes = [key for key in overrides if key.startswith(tuple(kept))]
+        if clashes:
+            raise ValueError(f"with_config keeps the dataset, folds and inputs passed in code; "
+                             f"it can't change {clashes}")
+        config = OmegaConf.merge(
+            self.given_config,  # so a new choice gets its own defaults
+            {"data": self.config.data, "splits": self.config.splits},  # as kept
+            dotted_config(overrides),
+        )
+        return Experiment(config, self.dataset, splits=self.splits, **self.given_inputs)
+
+    def split(self, within=None, **overrides):
+        """
+        Make the folds as the splits section says; keyword overrides update it first.
+            - source config: sample indices, from the dataset's per-sample variables, e.g.
+              split(groups="site", n_folds=None) to leave one site out per fold;
+            - source dataset: the dataset's own, dataset.splits(), e.g. one fold per run with
+              parts it names (train, valid, test*) and loads itself.
+            - within: make the folds of these samples only, e.g. an outer fold's train and
+              valid parts, for nested cross-validation (source config).
+        Returns the folds, also kept as self.splits.
         """
         split_config = OmegaConf.merge(self.config.splits, overrides)
         settings = OmegaConf.to_container(split_config)
-        strata = [self.dataset.variable(name) for name in settings.pop("strata")]
-        groups = settings.pop("groups")
-        self.splits = make_splits(
-            strata[0] if len(strata) == 1 else np.stack(strata, axis=1),
-            groups=self.dataset.variable(groups) if groups else None,
-            **settings,  # n_folds, val_ratio and the seeds
-        )
+        source = settings.pop("source")
+        if source == "dataset":
+            if within is not None:
+                raise ValueError("split(within=...) needs folds from the config (source: config)")
+            self.splits = self.dataset.splits()
+        elif source == "config":
+            # per-sample variables, of the samples within only, if given
+            samples = slice(None) if within is None else np.asarray(within)
+            strata = [np.asarray(self.dataset.variable(name))[samples]
+                      for name in settings.pop("strata")]
+            groups = settings.pop("groups")
+            self.splits = make_splits(
+                strata[0] if len(strata) == 1 else np.stack(strata, axis=1),
+                groups=np.asarray(self.dataset.variable(groups))[samples] if groups else None,
+                **settings,  # n_folds, val_ratio and the seeds
+            )
+
+            # back to dataset indices, for folds made within some samples
+            if within is not None:
+                self.splits = [{part: samples[indices] for part, indices in fold.items()}
+                               for fold in self.splits]
+        else:
+            raise ValueError(f"splits.source is config or dataset, not {source!r}")
         self.config.splits = split_config
         return self.splits
 
@@ -267,6 +298,7 @@ class Experiment:
             with open(os.path.join(logdir, "summary.json")) as handle:
                 summary = json.load(handle)
             bests, epochs_run = summary["bests"], summary["epochs_run"]
+            trainer.set_epoch(epochs_run - 1)  # the loss as training left it
 
         # one loader per test part, shared by the selections
         split, batch_size = self.splits[fold], self.config.experiment.batch_size
@@ -369,9 +401,15 @@ class Experiment:
         set_seed(seed)
         model = self.model_cls(**config["model"]["params"])
 
-        # score the config's metrics, plus the loss terms of models whose loss has several
-        metrics = dict(self.metrics)
-        if hasattr(model, "loss_terms"):
+        # its loss: the passed or named one (a class: an object per fold), else the
+        # model's criterion, whose terms (if several) are logged next to the metrics
+        loss, metrics = model.criterion, dict(self.metrics)
+        loss_params = config["loss"]["params"]
+        if inspect.isclass(self.loss_fn):
+            loss = self.loss_fn(**loss_params)
+        elif self.loss_fn is not None:
+            loss = partial(self.loss_fn, **loss_params)
+        elif hasattr(model, "loss_terms"):
             metrics["loss_terms"] = Metric(per_batch_fn=model.loss_terms)
 
         scheduler_params = config["scheduler"]["params"]
@@ -382,7 +420,7 @@ class Experiment:
             self._loader_for(split["train"], batch_size, shuffle=True),
             self._loader_for(split["valid"], batch_size),
             optimizer=self.optimizer_cls(model.parameters(), **config["optimizer"]["params"]),
-            loss=model.criterion,
+            loss=loss,
             metrics=metrics,
             epochs=settings["epochs"],
             patience=settings["patience"],
@@ -396,10 +434,10 @@ class Experiment:
             **settings["trainer"],
         )
 
-    def _loader_for(self, sample_indices, batch_size, shuffle=False):
-        """Build a loader over some samples, with the batch fields the data section lists."""
+    def _loader_for(self, samples, batch_size, shuffle=False):
+        """Build a loader over a part's samples, with the fields the data section lists."""
         fields = [*self.config.data.inputs, *self.config.data.targets]
-        return self.dataset.loader_for(sample_indices, batch_size, shuffle, fields=fields)
+        return self.dataset.loader_for(samples, batch_size, shuffle, fields=fields)
 
     def _fold_logdir(self, fold):
         """Return the fold's folder under experiment.logdir, or None without one."""
@@ -407,7 +445,7 @@ class Experiment:
         return os.path.join(logdir, f"fold_{fold:02d}") if logdir else None
 
 
-def _fit_sklearn(model, loader_for, split, batch_size, metrics, names, selection, started): # TODO I think maybe it would be better to create a child class based on the Experiment that would redefine some functions to specifically be compatible with the sklearn style models. does it make sense to organize it like that, are we winning anything in clarity/organization?
+def _fit_sklearn(model, loader_for, split, batch_size, metrics, names, selection, started):
     """
     Fit a scikit-learn-style model on train and valid merged, as it has no epochs to select.
     Its samples are read into arrays through loader_for; its fit, predict and criterion take
@@ -491,6 +529,20 @@ def _lookup(name, registry, kind):
             f"no {kind} named {name!r}; use one of {sorted(registry)} or a dotted path"
         )
     return getattr(importlib.import_module(module), attribute)
+
+
+def _pick(section, passed, registry, kind):
+    """
+    Return the object passed in code, recording its dotted name in the config section, or
+    else the one the section names (None if it names none).
+    """
+    if passed is not None:
+        if not hasattr(passed, "__qualname__"):  # e.g. MyNet(): each fold builds its own
+            raise TypeError(f"{kind}= takes a class or function, not an object "
+                            f"({type(passed).__name__}); set its arguments in {kind}.params")
+        section.name = f"{passed.__module__}.{passed.__qualname__}"
+        return passed
+    return _lookup(section.name, registry, kind) if section.name else None
 
 
 def _with_defaults(function, params, kind):
