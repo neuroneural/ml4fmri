@@ -1,6 +1,7 @@
 """
 Folds for cross-validation: sample indices for each fold's train, valid and test parts.
-    - make_splits: stratified folds, or one group left out per fold;
+    - make_splits: stratified folds, or one group left out per fold, of all samples or of
+      some (nested cross-validation);
     - check_splits: check that ready folds have the three parts, without overlaps.
 """
 
@@ -8,7 +9,8 @@ import numpy as np
 from sklearn.model_selection import LeaveOneGroupOut, StratifiedKFold, StratifiedShuffleSplit
 
 
-def make_splits(strata, *, groups=None, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42):
+def make_splits(strata, *, groups=None, n_folds=10, val_ratio=0.2, cv_seed=42, val_seed=42,
+                within=None):
     """
     Split samples into folds, each a dict of sample indices: "test", and "train"/"valid"
     carved from the rest of the fold.
@@ -18,12 +20,17 @@ def make_splits(strata, *, groups=None, n_folds=10, val_ratio=0.2, cv_seed=42, v
         - groups: what to keep whole, one value per sample (e.g. site): each fold then tests
           one group (leave one group out), with n_folds=None; for folds of several whole
           groups, pass ready splits instead;
-        - val_ratio: the share of the rest that goes to valid, stratified by sample.
+        - val_ratio: the share of the rest that goes to valid, stratified by sample;
+        - within: the sample indices to split (default: all), e.g. an outer fold's train and
+          valid parts for nested cross-validation; the folds still hold dataset indices.
     """
     strata = np.asarray(strata)
     if strata.ndim > 1:  # several variables: one stratum per distinct row
         strata = np.unique(strata, axis=0, return_inverse=True)[1].ravel()
-    samples = np.arange(len(strata))
+    samples = np.arange(len(strata)) if within is None else np.asarray(within)
+    strata = strata[samples]
+    if groups is not None:
+        groups = np.asarray(groups)[samples]
 
     # test parts: stratified folds, or one group each
     if groups is None:
@@ -39,10 +46,12 @@ def make_splits(strata, *, groups=None, n_folds=10, val_ratio=0.2, cv_seed=42, v
         n_splits=1, test_size=val_ratio, random_state=val_seed
     )
 
+    # each fold's parts, as positions among the samples, then as sample indices
     splits = []
     for rest, test in fold_splitter.split(samples, strata, groups):
         train, valid = next(valid_splitter.split(rest, strata[rest]))
-        splits.append({"train": rest[train], "valid": rest[valid], "test": test})
+        parts = {"train": rest[train], "valid": rest[valid], "test": test}
+        splits.append({part: samples[positions] for part, positions in parts.items()})
     return splits
 
 

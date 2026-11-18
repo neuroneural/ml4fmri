@@ -1,12 +1,14 @@
 """
 Model inputs from fMRI time series [batch, time, features] by name: "timeseries" (z-scored)
-and "fnc" (functional connectivity matrices), and loaders of named batches for the Trainer.
+and "fnc" (functional connectivity matrices); loaders of named batches for the Trainer; and
+ArrayDataset, arrays with the splits an Experiment runs on.
 """
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, StackDataset
 
+from .splits import check_splits
 from .utils import pick
 
 
@@ -66,29 +68,31 @@ def make_loader(fields, batch_size=64, shuffle=False, ids=None):
 
 class ArrayDataset:
     """
-    Samples held in memory as named arrays, one row per sample, as an Experiment reads them:
-        - variable(name): one variable's values, e.g. labels or sites for the splits;
+    Samples held in memory as named arrays, one row per sample, with the splits an Experiment
+    runs on:
+        - splits: a list of {part: sample indices}, e.g. from splits.make_splits; checked
+          for missing parts and overlaps;
         - loader_for(sample_indices, batch_size, shuffle, fields): a loader over those samples
-          whose batches hold the named fields and "index" (make_loader).
+          whose batches hold the named fields and "index" (make_loader);
+        - metrics (optional): {name: Metric} that score every model run on it.
     Arrays pickle, so the dataset can travel to worker processes with its experiment.
     """
 
-    def __init__(self, **variables):
-        self.variables = {name: np.asarray(values) for name, values in variables.items()}
-        lengths = {name: len(values) for name, values in self.variables.items()}
+    def __init__(self, splits, metrics=None, **arrays):
+        self.arrays = {name: np.asarray(values) for name, values in arrays.items()}
+        lengths = {name: len(values) for name, values in self.arrays.items()}
         if len(set(lengths.values())) > 1:
-            raise ValueError(f"variables of different lengths: {lengths}")
+            raise ValueError(f"arrays of different lengths: {lengths}")
+        check_splits(splits, len(self))
+        self.splits = splits
+        self.metrics = metrics or {}
 
     def __len__(self):
-        return len(next(iter(self.variables.values())))
-
-    def variable(self, name):
-        """Return one variable's values, a row per sample."""
-        return pick(self.variables, [name], needed_by="the experiment")[0]
+        return len(next(iter(self.arrays.values())))
 
     def loader_for(self, sample_indices, batch_size, shuffle=False, fields=None):
         """Build a loader over some samples, with the named fields (default: all)."""
-        names = list(self.variables) if fields is None else list(fields)
-        arrays = pick(self.variables, names, needed_by="the batches")
+        names = list(self.arrays) if fields is None else list(fields)
+        arrays = pick(self.arrays, names, needed_by="the batches")
         batch_fields = {name: array[sample_indices] for name, array in zip(names, arrays)}
         return make_loader(batch_fields, batch_size, shuffle, ids=sample_indices)
