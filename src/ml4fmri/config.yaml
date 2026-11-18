@@ -9,7 +9,7 @@ data:
   targets: [label]       # batch fields its loss and metrics compare the outputs with
 
 splits:
-  source: config         # where folds come from: config (the keys below) or dataset (its splits())
+  source: config         # config: CV folds from the keys below; `dataset` uses dataset's splits()
   strata: [label]        # dataset variables kept in proportion in every part; several combine
   groups: null           # a dataset variable used for leave one group out (needs n_folds: null)
   n_folds: 10            # number of stratified folds; null with groups
@@ -40,15 +40,15 @@ experiment:
   patience: null         # stop after this many epochs with no improvement in any selection; null or 0 never stops
   metrics: []            # what to score: METRICS names or Metrics by dotted path; more via metrics=
   predictions: null      # values tabulated per test sample (predictions.csv); null: all, []: none
-  seed: 42               # seeds initial weights and batch order; fold k uses seed + k
-  folds: null            # which folds run() fits; null = all
-  logdir: null           # runs land in <logdir>/fold_NN; null = a temporary one per fold
-  keep_checkpoints: true # keep each fold's best model weights after testing, for test() to reload
+  seed: 42               # seeds initial weights and batch order; split k's run uses seed + k
+  target_splits: null    # which splits run() fits, by index; null = all
+  logdir: null           # runs land in <logdir>/split_NN; null = a temporary one per run
+  keep_checkpoints: true # keep each run's best model weights after testing, for test() to reload
   verbose: false         # print the Trainer's log lines (one per epoch); log.txt gets them anyway
   trainer: {}            # other Trainer arguments, e.g. mixed_precision: bf16, compile: true
 
-# records, not settings: each fold's config.yaml gets them, and nothing reads them back
-runtime:                 # set by Experiment when it builds a fold's Trainer
-  fold: null             # the fold's index in the splits (its folder: fold_NN)
-  seed: null             # the fold's seed: experiment.seed + fold
+# records, not settings: each run's config.yaml gets them, and nothing reads them back
+runtime:                 # set by Experiment when it builds a run's Trainer
+  split_idx: null        # the run's split, by index in the splits (its folder: split_NN)
+  seed: null             # the run's seed: experiment.seed + split_idx
 run: {}                  # facts the Trainer adds: processes, device, versions, parameters, samples
