@@ -13,7 +13,7 @@ The code is in [`src/ml4fmri/trainer.py`](../src/ml4fmri/trainer.py).
 
 Every part (dataloader+batch sampler, model, loss and metrics) talks using field names:
 
-- the loader yields a dict of input data (e.g., `timeseries`, prediction `label` and sample `index` (dataset IDs));
+- the loader yields a dict of input data (e.g., `timeseries`, prediction `label` and sample `index`, its position in the loader's dataset);
 - the model takes the fields named by its `forward` arguments, e.g. `forward(self, timeseries)`;
 - `forward` returns a dict, e.g. `{"logits": ...}`, whose keys join the batch;
 - the loss and metrics pick their arguments by name.
@@ -21,7 +21,7 @@ Every part (dataloader+batch sampler, model, loss and metrics) talks using field
 A name that isn't there stops the run with an error that lists the names that are.
 In the figure, solid boxes are what you pass to the Trainer; dashed boxes are derived from them for every batch.
 
-![A loader yields a batch of named fields. The model takes the fields named by its forward's arguments and returns a dict, whose keys join the batch; the loss and metrics read logits and label from the batch by name. Loaders, model, loss and metrics are Trainer arguments; the batch and the batch with outputs are derived for every batch.](img/trainer_batch.svg)
+![A loader yields a batch of named fields. The model takes the fields named by its forward's arguments and returns a dict, whose keys join the batch; the loss and metrics read logits and label from the batch by name. The loss values join the metrics in a Meter, which combines them each pass. Loaders, model, loss and metrics are Trainer arguments; the batch and the batch with outputs are derived for every batch.](img/trainer_batch.svg)
 
 ## What `fit()` does
 
@@ -38,21 +38,26 @@ Every GPU runs the same code on its share of batches. Their results are combined
 
 ## Three ways a metric adds up
 
-A `Metric` wraps a function and says how to combine it over batches and GPUs:
+A `Metric` has one or two functions, and which ones it has decides how a pass combines it over batches and GPUs:
 
-| Mode | On each batch | At the end of a pass | Use it for |
+| Functions | On each batch | At the end of a pass | Use it for |
 |---|---|---|---|
-| `mean` | `fn(inputs)` gives a number | average, weighted by batch size | accuracy, MSE |
-| `gather` | keep the inputs | `fn` on all samples at once | AUC, any exact score |
-| `sum` | `per_batch(inputs)` counts | `fn` on the total counts | IoU from a confusion matrix |
+| `per_batch_fn` only (`mean`) | `per_batch_fn(inputs)` gives a number | average, weighted by batch size | accuracy, MSE |
+| `per_set_fn` only (`gather`) | keep the inputs | `per_set_fn` on all samples at once | AUC, any exact score |
+| both (`sum`) | `per_batch_fn(inputs)` gives values to add up: numbers or tensors, or a tuple or dict of them | `per_set_fn` on the totals, in the same shape | accuracy from hits and counts, RMSE from summed squared errors |
+
+A `Meter` keeps one pass's running values for all metrics and the loss:
+
+- `mean` and `sum` values, and the loss, are added up and combined across GPUs in one step;
+- `gather` inputs are collected once, however many metrics take them.
 
 ## Minimal use
 
 A minimal run needs:
 
 - a model whose `forward` takes batch fields by argument name and returns a dict;
-- a train loader of dict batches, each with an `index` field;
-- a loss whose arguments name outputs and fields, e.g. `criterion(logits, label)`;
+- a train loader of dict batches with an `index` field, e.g. from `make_loader`, which adds it; 
+- a loss returning one tensor, whose arguments name outputs and fields, e.g. `criterion(logits, label)`; a plain torch loss needs a lambda, e.g. `lambda logits, label: F.cross_entropy(logits, label)`; loss terms are logged as metrics, and a metric named `loss` replaces how the loss itself is logged (e.g. for `reduction="sum"`);
 - an optimizer and the number of epochs.
 
 Usually you also pass:
@@ -63,21 +68,26 @@ Usually you also pass:
 
 Model and dataset modules offer their metrics and loss; typically all you need is to pass them in the trainer.
 
+A loss or model with `set_epoch(epoch)` gets each epoch before it trains, e.g. to change loss weights over training (a curriculum); samplers get the same call from accelerate.
+
 Once training is complete, the trainer can be used to test trained models:
 
 - `predict` runs the model once and returns named values;
-- `evaluate` scores those values without running the model again.
+- `evaluate` scores those values without running the model again;
+- `predict`'s `index` values are positions in the loader's dataset: the caller maps them to sample IDs in one line, `loader.dataset.ids[values["index"]]`;
+- a Trainer built later with the run's `logdir` can `predict` from its saved checkpoints, without fitting again (as `Experiment.test` does).
 
 ```python
 trainer = Trainer(
     model, train_loader, valid_loader,    # forward(timeseries) -> {"logits": ...}
     loss=model.criterion,                 # criterion(logits, label)
-    metrics={"classification": Metric(classification, mode="gather")},
+    metrics={"classification": Metric(per_set_fn=classification)},
     optimizer=torch.optim.Adam(model.parameters(), lr=1e-3),
     epochs=100,
     config=cfg,                           # saved as config.yaml
 )
 report = trainer.fit()                    # best epoch per selection
 values = trainer.predict(test_loader, selection="valid_loss")
+ids = test_loader.dataset.ids[values["index"]]  # positions -> sample IDs
 scores = trainer.evaluate(values)         # {"loss": ..., "auc": ..., ...}
 ```

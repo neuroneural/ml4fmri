@@ -28,43 +28,48 @@ from ml4fmri import cvbench  # runs CV experiments with implemented models on th
 report = cvbench(DATA, LABELS, models='all', n_folds=5, save_dir='my_cvbench_run')
 
 # Plot test AUC boxplots and confusion matrices for all models
-report.plot_scores()
+report.plot_scores("test_auc", chance=0.5)
 report.plot_confusion()
 
-# Access logs directly as variables
-train_df = report.get_train_dataframe()
-test_df  = report.get_test_dataframe()
-pred_df  = report.get_predictions_dataframe()  # raw test-fold probabilities
-meta     = report.get_meta()
+# Access logs directly as tables
+report.history      # train and validation metrics per epoch
+report.tests        # test metrics per model and fold
+report.predictions  # test-fold logits and labels per sample
+report.meta         # run configuration, seeds, environment, status
 
 # Inspect training curves
-report.plot_training_curves()
+report.plot_curves("loss")
 ```
 
 ## Results on disk
 
-Everything is written as the run proceeds.
+Each fit writes its own folder as the run proceeds; the tables are written when it ends.
 
 ```
 my_cvbench_run/
 ├── cvbench_meta.json            # run configuration, seeds, environment, status
 ├── cvbench_train.csv            # model,fold,epoch,... per-epoch training log
-├── cvbench_test.csv             # model,fold,... one row per (model, fold)
-├── cvbench_predictions.csv      # model,fold,sample_id,y_true,y_pred,p_0,...,p_{C-1}
-└── fold_records/
-    ├── sample_order.csv         # pos,sample_id -- only written if sample_ids= was passed
-    ├── fold_00/
-    │   ├── indices.json         # positional train/val/test indices
-    │   └── checkpoints/         # best-validation weights per model
-    │       ├── meanMLP.pt
-    │       └── LR.joblib
-    └── fold_01/ ...
+├── cvbench_test.csv             # model,fold,selection,... test metrics per fit and selection
+├── cvbench_predictions.csv      # model,fold,selection,part,sample_id,y_true,y_pred,p_0,...,p_{C-1}
+├── references.bib               # citations of the models run
+├── fold_records/
+│   ├── sample_order.csv         # pos,sample_id -- only written if sample_ids= was passed
+│   ├── fold_00/indices.json     # positional train/valid/test indices
+│   └── fold_01/ ...
+└── runs/                        # one folder per model and fold
+    ├── meanMLP/split_00/
+    │   ├── config.yaml          # the fit's config and run facts (device, versions, sizes)
+    │   ├── epochs.csv           # its per-epoch log, with summary.json and log.txt
+    │   ├── tests.csv            # its test metrics, with predictions.csv (logits per sample)
+    │   └── checkpoints/         # best-validation weights per selection
+    └── LR/split_00/ ...
 ```
 
-- **`cvbench_predictions.csv`** – the raw probability for every test sample under every model, so any probability- or threshold-based metric can be recomputed afterwards.
-- **`cvbench_test.csv`** – final test metrics per model and fold, plus confusion counts, training time and parameter count. Confusion counts are named `cm_true{i}_pred{j}` for any number of classes.
-- **`cvbench_train.csv`** – train and validation metrics at every epoch; this is what `plot_training_curves()` draws.
+- **`cvbench_predictions.csv`** – the probability for every test sample under every model, so any probability- or threshold-based metric can be recomputed afterwards (`ml4fmri.report.from_predictions` recomputes the classification metrics).
+- **`cvbench_test.csv`** – test metrics per model, fold and selection, plus confusion counts, training time and parameter count. Confusion counts are named `test_cm_true{i}_pred{j}` for any number of classes.
+- **`cvbench_train.csv`** – train and validation metrics at every epoch; this is what `plot_curves()` draws.
 - **`cvbench_meta.json`** – the run's configuration, seeds and timing, plus a `status` field recording whether it finished.
+- **`runs/`** – each fit's own logs; `Report.from_runs("my_cvbench_run/runs", levels=["model"])` reads them back as a report.
 - **`fold_records/sample_order.csv`** – generated if you pass `sample_ids=` to `cvbench`; it maps row positions to your `sample_ids` in the fold records.
 
 Set `save_checkpoints=False` to skip storing weights, or `save_dir=False` to keep results in memory only.

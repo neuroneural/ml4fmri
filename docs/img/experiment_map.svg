@@ -1,0 +1,206 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1006" viewBox="0 0 1120 1006" role="img" aria-label="Map of ml4fmri's Experiment (experiment.py). Its inputs come in two groups. Required: the config and the model, passed in code or named in the config, and the dataset, passed in code. Optional: loss, optimizer, scheduler and metrics, passed in code, named in the config, or else derived from the model, the dataset and config.yaml: the model's criterion and paper settings, cosine, and the dataset's and model's metrics. Each input becomes one piece of the experiment's state. The dataset brings its splits: for each split k, dataset.splits[k] holds the split's parts, train(k) fits a fresh model with the Trainer, and test(k) scores each selection's best weights on the test parts. fit(k) runs train then test, and run repeats fit for every target split. Each run's files land in its split folder; test(k) without a trainer reloads them." xmlns:c2pa="http://c2pa.org/manifest">
+  <style>
+    svg {
+      --bg: #f3f5f6; --surface: #ffffff; --ink: #17202a; --muted: #5a6571; --line: #b6c0c9;
+      --accent: #0a6a73; --accent-soft: #e0f0f1; --well: #e8ecef;
+      --display: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+      --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0e1316; --surface: #151c21; --ink: #e1e7eb; --muted: #94a1ac; --line: #3a4651;
+        --accent: #4fb9c3; --accent-soft: #10323a; --well: #192127;
+      }
+    }
+    .bg { fill: var(--bg); }
+    text { font-family: var(--sans); fill: var(--ink); }
+    .code { font-family: var(--mono); font-size: 12px; fill: var(--ink); }
+    .accent { fill: var(--accent); font-weight: 600; }
+    .strong { font-weight: 600; }
+    .note { font-size: 11px; fill: var(--muted); }
+    .read { font-size: 12px; fill: var(--ink); }
+    .title { font-family: var(--display); font-size: 16px; font-weight: 600; fill: var(--ink); }
+    .eyebrow { font-size: 10px; font-weight: 600; letter-spacing: 0.08em; fill: var(--muted); }
+    .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+    .box-main { fill: var(--surface); stroke: var(--ink); stroke-width: 1.4; }
+    .box-accent { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.4; }
+    .box-dashed { fill: var(--bg); stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 5 4; }
+    .frame { fill: none; stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 7 5; }
+    .pill { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.2; }
+    .well { fill: var(--well); stroke: var(--line); stroke-width: 1.2; }
+    .divider { stroke: var(--line); stroke-width: 1; }
+    .wire { stroke: var(--muted); stroke-width: 1.3; fill: none; }
+    .wire-dashed { stroke-dasharray: 4 4; }
+    .bracket { stroke: var(--accent); stroke-width: 1.4; fill: none; }
+    .head { fill: var(--muted); }
+  </style>
+  <rect class="bg" width="1120" height="1006"/>
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="head"/>
+          </marker>
+        </defs>
+
+        <!-- build: a row per input: passed in code (left), kept (middle), named in the config (right) -->
+        <text class="eyebrow" x="24" y="32">BUILD</text>
+        <text class="code note" x="308" y="40" text-anchor="middle">__init__</text>
+
+        <rect class="box-main" x="352" y="48" width="300" height="442" rx="8"/>
+        <text class="title" x="368" y="74">Experiment</text>
+        <text class="note" x="368" y="92">keeps what every run uses; an object</text>
+        <text class="note" x="368" y="106">passed in code wins over a name</text>
+
+        <rect class="box" x="740" y="48" width="356" height="442" rx="8"/>
+        <text class="code strong" x="756" y="74">config.yaml</text>
+        <text class="note" x="756" y="92">package defaults; your config merges over them</text>
+        <text class="note" x="756" y="106">a key they lack raises, so typos fail early</text>
+
+        <!-- required: in code or in the config -->
+        <text class="eyebrow" x="24" y="110">REQUIRED · IN CODE OR CONFIG</text>
+
+        <rect class="box" x="24" y="118" width="240" height="40" rx="6"/>
+        <text class="code strong" x="36" y="135">config</text>
+        <text class="note" x="36" y="150">a YAML path, dict or OmegaConf</text>
+        <line class="wire" x1="264" y1="138" x2="350" y2="138" marker-end="url(#arrow)"/>
+        <text class="code" x="368" y="135">config</text>
+        <text class="note" x="368" y="150">merged; records every choice by name</text>
+        <line class="wire" x1="740" y1="138" x2="654" y2="138" marker-end="url(#arrow)"/>
+        <text class="code" x="756" y="135">experiment</text>
+        <text class="note" x="756" y="150">Trainer, test and run settings</text>
+
+        <rect class="box" x="24" y="166" width="240" height="40" rx="6"/>
+        <text class="code strong" x="36" y="183">dataset=</text>
+        <text class="note" x="36" y="198">an object, e.g. ArrayDataset(…)</text>
+        <line class="wire" x1="264" y1="186" x2="350" y2="186" marker-end="url(#arrow)"/>
+        <text class="code" x="368" y="183">dataset</text>
+        <text class="note" x="368" y="198">its splits; loader_for() makes batches</text>
+        <line class="wire" x1="740" y1="186" x2="654" y2="186" marker-end="url(#arrow)"/>
+        <text class="code" x="756" y="183">data.name</text>
+        <text class="note" x="756" y="198">records the dataset's class</text>
+
+        <rect class="box" x="24" y="214" width="240" height="40" rx="6"/>
+        <text class="code strong" x="36" y="231">model=</text>
+        <text class="note" x="36" y="246">a class, e.g. one in your script</text>
+        <line class="wire" x1="264" y1="234" x2="350" y2="234" marker-end="url(#arrow)"/>
+        <text class="code" x="368" y="231">model_cls</text>
+        <text class="note" x="368" y="246">a fresh model per run, seed + k</text>
+        <line class="wire" x1="740" y1="234" x2="654" y2="234" marker-end="url(#arrow)"/>
+        <text class="code" x="756" y="231">model.name · model.params</text>
+        <text class="note" x="756" y="246">a MODELS key or a class by dotted path</text>
+
+        <line class="divider wire-dashed" x1="368" y1="270" x2="636" y2="270"/>
+        <line class="divider wire-dashed" x1="756" y1="270" x2="1080" y2="270"/>
+
+        <!-- optional: in code, in the config, or else derived from the required inputs -->
+        <text class="eyebrow" x="24" y="282">OPTIONAL · ELSE DERIVED</text>
+
+        <rect class="box" x="24" y="290" width="240" height="40" rx="6"/>
+        <text class="code strong" x="36" y="307">loss=</text>
+        <text class="note" x="36" y="322">a function, or a class built per run</text>
+        <line class="wire" x1="264" y1="310" x2="350" y2="310" marker-end="url(#arrow)"/>
+        <text class="code" x="368" y="307">loss_fn</text>
+        <text class="note" x="368" y="322">replaces model.criterion; takes loss.params</text>
+        <line class="wire" x1="740" y1="310" x2="654" y2="310" marker-end="url(#arrow)"/>
+        <text class="code" x="756" y="307">loss.name: null</text>
+        <text class="note" x="756" y="322">null: each run's model.criterion</text>
+
+        <rect class="box" x="24" y="338" width="240" height="40" rx="6"/>
+        <text class="code strong" x="36" y="355">optimizer=</text>
+        <text class="note" x="36" y="370">a class, e.g. torch.optim.SGD</text>
+        <line class="wire" x1="264" y1="358" x2="350" y2="358" marker-end="url(#arrow)"/>
+        <text class="code" x="368" y="355">optimizer_cls</text>
+        <text class="note" x="368" y="370">a fresh optimizer per run</text>
+        <line class="wire" x1="740" y1="358" x2="654" y2="358" marker-end="url(#arrow)"/>
+        <text class="code" x="756" y="355">optimizer.name: AdamW</text>
+        <text class="note" x="756" y="370">Adam(W): over the model's paper settings</text>
+
+        <rect class="box" x="24" y="386" width="240" height="40" rx="6"/>
+        <text class="code strong" x="36" y="403">scheduler=</text>
+        <text class="note" x="36" y="418">a function (optimizer, total_steps)</text>
+        <line class="wire" x1="264" y1="406" x2="350" y2="406" marker-end="url(#arrow)"/>
+        <text class="code" x="368" y="403">schedule</text>
+        <text class="note" x="368" y="418">an LR scheduler per run, stepped per batch</text>
+        <line class="wire" x1="740" y1="406" x2="654" y2="406" marker-end="url(#arrow)"/>
+        <text class="code" x="756" y="403">scheduler.name: cosine</text>
+        <text class="note" x="756" y="418">cosine, onecycle or a dotted path; null: none</text>
+
+        <rect class="box" x="24" y="434" width="240" height="40" rx="6"/>
+        <text class="code strong" x="36" y="451">metrics=</text>
+        <text class="note" x="36" y="466">{name: Metric}; lambdas work</text>
+        <line class="wire" x1="264" y1="454" x2="350" y2="454" marker-end="url(#arrow)"/>
+        <text class="code" x="368" y="451">metrics</text>
+        <text class="note" x="368" y="466">{name: Metric}, scored on every set</text>
+        <line class="wire" x1="740" y1="454" x2="654" y2="454" marker-end="url(#arrow)"/>
+        <text class="code" x="756" y="451">experiment.metrics: []</text>
+        <text class="note" x="756" y="466">[]: the loss, the dataset's and model's metrics</text>
+
+
+        <line class="wire" x1="502" y1="490" x2="502" y2="524" marker-end="url(#arrow)"/>
+        <text class="note" x="510" y="512">the methods below read it</text>
+
+        <!-- each split of the dataset: train and test split k; run repeats fit over the splits -->
+        <rect class="frame" x="232" y="526" width="864" height="250" rx="10"/>
+        <rect class="pill" x="248" y="538" width="104" height="22" rx="11"/>
+        <text class="code accent" x="260" y="553">run(devices)</text>
+        <text class="note" x="362" y="553" style="font-size:12px">repeats fit(k) for every split in experiment.target_splits: in this process, or one worker per GPU id</text>
+
+        <text x="647" y="582" text-anchor="middle"><tspan class="code accent">fit(k)</tspan><tspan class="note">: train(k), then test(k); adds history, n_params, minutes</tspan></text>
+        <path class="bracket" d="M430,596 V590 H864 V596"/>
+
+
+        <rect class="box-dashed" x="248" y="602" width="150" height="78" rx="6"/>
+        <text class="code" x="260" y="626">dataset.splits[k]</text>
+        <text class="note" x="260" y="646">train · valid · test*</text>
+        <text class="note" x="260" y="662">indices or part specs</text>
+
+        <rect class="box-accent" x="430" y="602" width="190" height="78" rx="6"/>
+        <text class="code accent" x="442" y="626">train(k)</text>
+        <text class="note" x="442" y="646">fresh model, seed + k</text>
+        <text class="note" x="442" y="662">best epochs picked on valid</text>
+
+        <rect class="box-accent" x="674" y="602" width="190" height="78" rx="6"/>
+        <text class="code accent" x="686" y="626">test(k, trainer)</text>
+        <text class="note" x="686" y="646">best weights per selection</text>
+        <text class="note" x="686" y="662">on each test* part</text>
+
+        <rect class="box-dashed" x="904" y="602" width="176" height="78" rx="6"/>
+        <text class="code" x="916" y="626">{tests, predictions}</text>
+        <text class="note" x="916" y="646">a row per selection</text>
+        <text class="note" x="916" y="662">a row per sample</text>
+
+        <line class="wire" x1="398" y1="641" x2="428" y2="641" marker-end="url(#arrow)"/>
+        <line class="wire" x1="620" y1="641" x2="672" y2="641" marker-end="url(#arrow)"/>
+        <text class="note" x="646" y="633" text-anchor="middle">trainer</text>
+        <line class="wire" x1="864" y1="641" x2="902" y2="641" marker-end="url(#arrow)"/>
+
+        <line class="wire" x1="525" y1="680" x2="525" y2="824" marker-end="url(#arrow)"/>
+        <text class="note" x="533" y="730">writes</text>
+        <line class="wire" x1="830" y1="680" x2="830" y2="824" marker-end="url(#arrow)"/>
+        <text class="note" x="838" y="730">writes</text>
+        <line class="wire wire-dashed" x1="700" y1="826" x2="700" y2="682" marker-end="url(#arrow)"/>
+        <text class="note" x="708" y="794">reloads</text>
+        <text class="note" x="708" y="808">if no trainer</text>
+
+        <!-- on disk: each run's folder -->
+        <text class="eyebrow" x="430" y="816">ON DISK</text>
+        <rect class="well" x="430" y="826" width="650" height="124" rx="8"/>
+        <text class="code strong" x="446" y="850">&lt;experiment.logdir&gt;/split_NN/</text>
+        <line class="divider" x1="800" y1="862" x2="800" y2="940"/>
+        <text class="eyebrow" x="446" y="874">WRITTEN BY THE TRAINER</text>
+        <text class="code" x="446" y="896">config.yaml</text>
+        <text class="code" x="446" y="914">log.txt</text>
+        <text class="code" x="446" y="932">epochs.csv</text>
+        <text class="code" x="596" y="896">summary.json</text>
+        <text class="code" x="596" y="914">checkpoints/best_*.pt</text>
+        <text class="eyebrow" x="816" y="874">WRITTEN BY TEST()</text>
+        <text class="code" x="816" y="896">tests.csv</text>
+        <text class="code" x="816" y="914">predictions.csv</text>
+        <text class="note" x="430" y="972">No experiment.logdir: fit(k) works in a temporary folder, deleted at the end.</text>
+        <text class="note" x="430" y="990">keep_checkpoints: false deletes checkpoints/ after testing, so test(k) can't reload later.</text>
+
+        <text class="eyebrow" x="24" y="816">CALLERS</text>
+        <rect class="box" x="24" y="826" width="380" height="64" rx="6"/>
+        <text class="code strong" x="40" y="850">cvbench · tune</text>
+        <text class="note" x="40" y="870">an Experiment per model or trial; fit(k) per job</text>
+      <metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTo1ZjIxZjA0MC00MjJiLTQ0YmQtYmZkYS1kNzBhNjk0ODZkNWIAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaHUU0w20C33HZmm3dtroVioAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDo0ZDllZjdlMi02NTI2LTQyYzktOTNkNi0wMjQyN2VlMWM2MDBscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoWtSdAG+GNDxxoX4T+rQL3gAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggYadUZ6FRUS53Ya0y6JgRrDCEM9tLHl4AXSInlDNpehakZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaOfjR36CeF1tdRcFWpvl50wAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIGslAGuGzcY74Wv2yaPwo4oDrR8NSFzSFm6yVwgiyke7ZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GTdNZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjVmMjFmMDQwLTQyMmItNDRiZC1iZmRhLWQ3MGE2OTQ4NmQ1Yi9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjIwMjA0ZTMzLWM1NzAtNDk1Mi1hYjAxLTI4YjUzODlkNTJiOXJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCBhp1RnoVFRLndhrTLomBGsMIQz20seXgBdIieUM2l6FqJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggiV8utIEBZN+NmMuTLnvMFVDp6ErlVAkedRFVjGCCIdOiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggsydgNW14dkK+fWbK/UvUA+GWHtPke8dySBQXulnRzaN0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQEHVhwq72xwT/ZlV0rVbhZohIjIHrhQz1gh3bdlNmBHVjPOKFDhAHZDBFbbky44bZekKTHuVs6YAhu/asnYNhm4=</c2pa:manifest></metadata></svg>
