@@ -1,12 +1,13 @@
 """
 Helpers shared across the package:
-    - named values: arg_names, pick;
+    - named values and config entries: arg_names, pick, nested, resolve, with_defaults;
     - checkpoint and log files: CheckpointWriter, RunLog;
     - resources: ram_gb, measure_resources, GPUMonitor;
     - jobs, run one by one or in one worker per GPU: run_jobs.
 """
 
 import csv
+import importlib
 import inspect
 import json
 import multiprocessing as mp
@@ -15,8 +16,10 @@ import queue
 import threading
 import time
 import traceback
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 
+import cloudpickle
 import numpy as np
 import psutil
 import torch
@@ -34,13 +37,73 @@ def arg_names(fn):
 def pick(values, names, needed_by):
     """
     Pick values from a dictionary in the order given by names; a missing name raises an 
-    error, listing the available ones. `needed_by` names the caller in that error, 
-    e.g. "the model needs ['fnc']".
+    error, listing the available ones, as do values not in a dict. `needed_by` names the
+    caller in that error, e.g. "the model needs ['fnc']".
     """
+    if not isinstance(values, Mapping):
+        raise TypeError(f"{needed_by} takes values by name, from a dict, "
+                        f"not from a {type(values).__name__}")
     missing = [name for name in names if name not in values]
     if missing:
         raise KeyError(f"{needed_by} needs {missing}; available: {sorted(values)}")
     return [values[name] for name in names]
+
+
+def nested(dotted):
+    """
+    Turn dotted config keys into a nested config, e.g. {"optimizer.params.lr": 1e-3} into
+    {"optimizer": {"params": {"lr": 1e-3}}}, as Experiment.replace() takes it.
+    """
+    config = OmegaConf.create()
+    for key, value in dotted.items():
+        OmegaConf.update(config, key, value, merge=True)
+    return config
+
+
+def resolve(name, registry, kind, passed=None):
+    """
+    Return one input of an experiment, passed in code or named in its config, with the name
+    its config records for it: (object, name).
+        - name: what the config names, e.g. config.model.name: a registry key ("meanMLP"),
+          a dotted path ("mypkg.nets.MyNet"), or None;
+        - registry: the built-in objects by name, e.g. MODELS; {} when there are none;
+        - kind: what it is, for error messages, e.g. "model";
+        - passed: the class or function passed in code, e.g. model=MyNet, or None.
+    The passed object wins, recorded by its dotted path (e.g. "__main__.MyNet"); else the name
+    is looked up in the registry, else imported; with neither, it returns (None, None).
+    """
+    if passed is not None:
+        if not hasattr(passed, "__qualname__"):  # e.g. MyNet(): each run builds its own
+            raise TypeError(f"{kind}= takes a class or function, not an object "
+                            f"({type(passed).__name__}); set its arguments in {kind}.params")
+        return passed, f"{passed.__module__}.{passed.__qualname__}"
+    if name is None:
+        return None, None
+    if name in registry:
+        return registry[name], name
+    module, _, attribute = str(name).rpartition(".")
+    if not module:
+        raise KeyError(f"no {kind} named {name!r}; use one of {sorted(registry)} or a dotted path")
+    return getattr(importlib.import_module(module), attribute), name
+
+
+def with_defaults(function, params, kind):
+    """
+    Return params over the function's simple defaults (numbers, strings, booleans, None), so a
+    config shows what gets built. A name the function doesn't take raises, unless it takes
+    any (**kwargs).
+    """
+    parameters = inspect.signature(function).parameters
+    takes_any = any(p.kind is p.VAR_KEYWORD for p in parameters.values())
+    unknown = sorted(set(params) - set(parameters))
+    if unknown and not takes_any:
+        raise ValueError(f"{kind} {function.__name__} takes no params {unknown}")
+    simple = (bool, int, float, str, type(None))
+    defaults = {
+        name: parameter.default for name, parameter in parameters.items()
+        if parameter.default is not parameter.empty and isinstance(parameter.default, simple)
+    }
+    return {**defaults, **params}
 
 
 class CheckpointWriter:
@@ -173,11 +236,13 @@ class GPUMonitor:
 
 # ===== Jobs: here one by one, or in one worker process per GPU =====
 
+# TODO review later how run_jobs and devices=[0, 1, 2, 3] work
 def run_jobs(function, jobs, shared, devices=None):
     """
     Yield (job, function(job, **shared)) for each job: in this process, or, with `devices`,
     in one spawned worker per GPU id (results then come in completion order). `function`
-    must be importable, and so must what `shared` holds.
+    and `shared` reach the workers by value (cloudpickle), so they may hold lambdas and
+    classes defined in a script or notebook.
     """
     if not devices:
         for job in jobs:
@@ -190,8 +255,13 @@ def _run_parallel(function, jobs, shared, devices):
     """Yield (job, result) as workers, one per GPU, finish them."""
     ctx = mp.get_context("spawn")
     todo, done = ctx.Queue(), ctx.Queue()
+    jobs = list(jobs)  # read twice: queued, then counted
     for job in jobs:
         todo.put(job)
+
+    # send the function and shared objects by value: plain pickle sends functions and classes
+    # by name, which a lambda, or a class defined in a notebook, doesn't have
+    payload = cloudpickle.dumps((function, shared))
 
     # start one worker per device, each seeing only its own GPU
     workers, visible = [], os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -199,7 +269,7 @@ def _run_parallel(function, jobs, shared, devices):
         for device in devices:
             todo.put(None)  # one stop signal per worker, queued after all jobs
             os.environ["CUDA_VISIBLE_DEVICES"] = str(device)
-            worker = ctx.Process(target=_worker, args=(function, todo, done, shared))
+            worker = ctx.Process(target=_worker, args=(payload, todo, done))
             worker.start()
             workers.append(worker)
     finally:
@@ -213,11 +283,13 @@ def _run_parallel(function, jobs, shared, devices):
         for _ in jobs:
             while True:
                 try:
-                    job, result, error = done.get(timeout=10)
+                    job, result, error = done.get(timeout=1)
                     break
-                except queue.Empty:
-                    if not any(worker.is_alive() for worker in workers):
-                        raise RuntimeError("workers exited before finishing their jobs")
+                except queue.Empty:  # a worker that died stops the run
+                    codes = [worker.exitcode for worker in workers]  # None: still running
+                    if any(codes) or None not in codes:
+                        raise RuntimeError("workers exited before finishing their jobs: "
+                                           f"exit codes {codes}")
             if error is not None:
                 raise RuntimeError(f"job {job} failed in its worker:\n{error}")
             yield job, result
@@ -228,8 +300,9 @@ def _run_parallel(function, jobs, shared, devices):
                 worker.terminate()
 
 
-def _worker(function, todo, done, shared):
+def _worker(payload, todo, done):
     """Run jobs on the one GPU this process sees, until a stop signal."""
+    function, shared = cloudpickle.loads(payload)
     for job in iter(todo.get, None):
         try:
             done.put((job, function(job, **shared), None))
