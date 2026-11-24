@@ -1,7 +1,10 @@
 """
 Metric, the Trainer's spec for metrics, and Meter, which keeps their running values over a
-pass; classification metrics on predicted probabilities and on logits.
+pass; classification metrics on predicted probabilities and on logits; merge_metrics, which
+joins the metric dicts of an experiment, its dataset and its model.
 """
+
+import warnings
 
 import numpy as np
 import torch
@@ -217,6 +220,25 @@ def classification(logits, label, confusion=False):
     return compute_classification_metrics(
         probs, probs.argmax(1), label, compute_confusion=confusion
     )
+
+
+def merge_metrics(metrics, more, source):
+    """
+    Return the metrics plus those `source` adds (the dataset's or a model's). A name used
+    twice raises an error, or only warns when both metrics use the same functions.
+    """
+    merged = dict(metrics)
+    for name, metric in more.items():
+        taken = merged.get(name)
+        if taken is None:
+            merged[name] = metric
+        elif (taken.per_batch_fn, taken.per_set_fn) == (metric.per_batch_fn, metric.per_set_fn):
+            warnings.warn(f"{source} defines the metric {name!r} again, with the same "
+                          "functions; it is scored once")
+        else:
+            raise ValueError(f"{source} defines a metric {name!r} that is already defined "
+                             "differently; rename one of them")
+    return merged
 
 
 # the metric names an experiment config uses in experiment.metrics (several stack)
