@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 import torch
 from omegaconf import OmegaConf
+from sklearn.metrics import roc_auc_score
 from torch.optim.lr_scheduler import StepLR
 from torch.utils.data import DataLoader, StackDataset
 
@@ -18,7 +19,6 @@ def experiment(toy_data, logdir, splits=None, config=None, data_metrics=None, **
     """A small meanMLP experiment on the toy data (3 folds by default), logging to logdir."""
     X, y = toy_data
     base = {
-        "data": {"inputs": ["timeseries"], "targets": ["label"]},
         "model": {"name": "meanMLP", "params": {"input_size": X.shape[2], "output_size": 2}},
         "experiment": {"epochs": 2, "batch_size": 8, "metrics": ["classification"],
                        "predictions_csv": ["logits", "label"], "logdir": str(logdir)},
@@ -61,7 +61,47 @@ def test_no_best_epoch_warns_and_tests_nothing(toy_data, tmp_path):
 
 def test_run_fits_the_target_splits(toy_data, tmp_path):
     exp = experiment(toy_data, tmp_path, config={"experiment": {"target_splits": [2, 0]}})
-    assert sorted(split_idx for split_idx, _ in exp.run()) == [0, 2]
+    assert sorted(exp.run()) == [0, 2]
+
+
+def test_inputs_come_from_the_model_and_a_loss_is_needed(toy_data, tmp_path):
+    """data.inputs defaults to the model's forward arguments; no criterion needs a loss."""
+    X, y = toy_data
+    fnc = np.stack([np.corrcoef(x.T) for x in X])
+    dataset = ArrayDataset(make_splits(y, n_folds=3), fnc=fnc, label=y)
+    params = {"input_size": X.shape[2], "output_size": 2}
+    config = {"model": {"name": "BrainNetCNN", "params": params},
+              "experiment": {"epochs": 1, "logdir": str(tmp_path)}}
+    exp = Experiment(config, dataset)
+    assert exp.fields == ["fnc", "label"] and exp.config.data.inputs == ["fnc"]  # recorded
+    assert "test_loss" in exp.fit(0)["tests"][0]
+
+    with pytest.raises(TypeError, match="Linear has no criterion"):
+        Experiment({"model": {"params": {"in_features": 4, "out_features": 2}}}, dataset,
+                   model=torch.nn.Linear)
+
+
+def test_scikit_learn_models_go_through_fit(toy_data, tmp_path):
+    """LR: one fit on train, every part scored batch by batch; train() refuses it."""
+    X, y = toy_data
+    fnc = np.stack([np.corrcoef(x.T) for x in X])
+    dataset = ArrayDataset(make_splits(y, n_folds=3), fnc=fnc, label=y)
+    config = {"model": {"name": "LR", "params": {"input_size": X.shape[2], "output_size": 2}},
+              "experiment": {"batch_size": 3, "metrics": ["classification"],
+                             "logdir": str(tmp_path)}}
+    exp = Experiment(config, dataset)
+    results = exp.run()
+    assert sorted(results) == [0, 1, 2] and (tmp_path / "split_02" / "tests.csv").exists()
+
+    # the batches add up: the test AUC from the predictions table, valid scores for tune
+    test, table = results[0]["tests"][0], results[0]["predictions"]
+    assert test["epochs_run"] == 1 and "valid_loss" in test
+    assert sorted(table["sample_index"]) == sorted(dataset.splits[0]["test"])
+    margin = table["logits_1"] - table["logits_0"]
+    assert roc_auc_score(table["label"], margin) == pytest.approx(test["test_auc"])
+
+    with pytest.raises(TypeError, match="fit\\(\\) fits it"):
+        exp.train(0)
 
 
 def test_every_test_part_is_tested(toy_data, tmp_path):
@@ -203,7 +243,6 @@ class RunsDataset:
 
 def test_a_dataset_with_splits_of_its_own():
     config = {
-        "data": {"inputs": ["timeseries"], "targets": ["label"]},
         "model": {"name": "meanMLP", "params": {"input_size": 6, "output_size": 2}},
         "experiment": {"epochs": 2, "batch_size": 8, "predictions_csv": ["label"]},
     }

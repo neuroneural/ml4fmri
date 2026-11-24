@@ -24,7 +24,6 @@ def experiment(toy_data, n_folds=3):
     """A small meanMLP experiment on the toy data, whose folds tune runs on."""
     X, y = toy_data
     config = {
-        "data": {"inputs": ["timeseries"], "targets": ["label"]},
         "model": {"name": "meanMLP", "params": {"input_size": X.shape[2], "output_size": 2}},
         "experiment": {"epochs": 2, "patience": 2, "batch_size": 8,
                        "metrics": ["classification"]},

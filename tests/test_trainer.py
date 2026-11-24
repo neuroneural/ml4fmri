@@ -4,6 +4,7 @@ import pytest
 import torch
 from omegaconf import OmegaConf
 from torch.nn.functional import cross_entropy
+from torch.utils.data import DataLoader, TensorDataset
 
 from ml4fmri.data import make_loader
 from ml4fmri.metrics import Metric
@@ -162,6 +163,12 @@ def test_wrong_names_raise(tmp_path):
         setup(tmp_path, model=ScoresOutput(4, 2))[0].fit()
     with pytest.raises(ValueError, match="names of batch fields"):
         setup(tmp_path, model=LabelOutput(4, 2))[0].fit()
+    tuples = DataLoader(TensorDataset(torch.randn(8, 4), torch.randint(0, 2, (8,))), batch_size=4)
+    model = torch.nn.Linear(4, 2)
+    trainer = Trainer(model, tuples, optimizer=torch.optim.SGD(model.parameters(), lr=0.1),
+                      loss=ce, epochs=1, logdir=str(tmp_path), verbose=False)
+    with pytest.raises(TypeError, match="from a dict, not from a list"):
+        trainer.fit()
     clash = {"scores": Metric(per_set_fn=lambda logits: {"loss": 0.0})}  # a key named "loss"
     with pytest.raises(ValueError, match="used twice"):
         setup(tmp_path, metrics=clash)[0].fit()
