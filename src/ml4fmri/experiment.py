@@ -5,7 +5,6 @@ Overview with a diagram: docs/experiment.md in the repository.
 """
 
 import copy
-import importlib
 import inspect
 import json
 import os
@@ -21,18 +20,20 @@ import torch
 from accelerate.utils import set_seed
 from omegaconf import OmegaConf
 
-from .metrics import METRICS
-from .models import MODELS
+from .losses import LOSSES
+from .metrics import METRICS, merge_metrics
+from .models import MODELS, input_names
 from .schedulers import SCHEDULERS
+from .sklearn_fit import fit_sklearn
 from .trainer import Trainer
-from .utils import pick, run_jobs
+from .utils import pick, resolve, run_jobs, with_defaults
 
 # package defaults that an experiment config is merged over; a key they lack raises (a
 # typo), except in the sections of free-form arguments
 DEFAULTS = OmegaConf.load(os.path.join(os.path.dirname(__file__), "config.yaml"))
 OmegaConf.set_struct(DEFAULTS, True)
-for section in ("data.params", "model.params", "loss.params", "optimizer.params",
-                "scheduler.params", "experiment.trainer", "run"):
+for section in ("model.params", "loss.params", "optimizer.params", "scheduler.params",
+                "experiment.trainer", "run"):
     OmegaConf.set_struct(OmegaConf.select(DEFAULTS, section), False)
 
 
@@ -40,7 +41,7 @@ class Experiment:
     """
     A command center for one model's runs on the splits of a dataset, set up by a config whose
     sections config.yaml describes: data, model, loss, optimizer, scheduler, experiment.
-    It needs a dataset and a model, either in input args or in the config;
+    It needs a dataset, passed in code, and a model, passed in code or named in the config;
     the other inputs are optional: they can be derived from model or dataset,
     or from the config's defaults (see __init__).
 
@@ -51,15 +52,17 @@ class Experiment:
               settings or inputs, e.g. for a tuning trial, or on a dataset with other splits.
         - One run, on the split dataset.splits[split_idx]:
             - fit(split_idx) trains, then tests the run, and returns the test results
-              with the training history.
+              with the training history; a scikit-learn-style model (no forward) gets
+              one fit on train instead, scored on every part (sklearn_fit.py).
             - train(split_idx, logdir) trains a fresh model on the train part, keeps
               each selection's best weights (picked on valid) and returns the Trainer.
             - test(split_idx, trainer) scores those best weights on the test* parts and
               writes tests.csv and predictions.csv; without a trainer, it reloads them
               from logdir.
         - Multiple runs:
-            - run(devices) fits each split in experiment.target_splits: in this process
-              (devices=None), or in parallel, one worker per GPU id in devices, e.g. [0, 1].
+            - run(devices) fits each split in experiment.target_splits and returns
+              {split_idx: result}: in this process (devices=None), or in parallel, one
+              worker per GPU id in devices, e.g. [0, 1].
     A single train/test experiment is one run: its dataset holds one split.
 
     With experiment.logdir, each run logs to its split_NN folder: the Trainer's
@@ -71,24 +74,25 @@ class Experiment:
     """
 
     def __init__(
-        self, config, dataset=None, model=None, loss=None, optimizer=None, scheduler=None,
+        self, config, dataset, model=None, loss=None, optimizer=None, scheduler=None,
         metrics=None,
     ):
         """
         Set up the experiment from the config and inputs, over the defaults in config.yaml.
             - config: a YAML path, a dict or an OmegaConf object.
+            - dataset: any object with splits, a list of {part: spec} with parts train, valid
+              and test*, and loader_for(spec, batch_size, shuffle, fields), which builds the
+              DataLoader for one part, e.g. a data.ArrayDataset or a data.Dataset subclass;
+              its metrics, if any, score every model. The config records its class.
 
         Required, in code or in the config:
-            - dataset: an object (e.g. data.ArrayDataset) with splits, a list of {part: spec}
-              with parts train, valid and test*, and loader_for(spec, batch_size, shuffle,
-              fields), which builds the DataLoader for one part; its metrics, if any, score
-              every model. Or data.name, a class built with data.params. # TODO what if we remove the option for config models and allow only our datset class here ?
             - model: a model class, e.g. one defined in your script; or model.name in the config.
 
         Optional, in code or in the config; otherwise the config's defaults and the required
         inputs decide them:
             - loss: a function of outputs and batch fields, e.g. loss(logits, label).
-              Default: loss.name, ELSE each run's model.criterion.
+              Default: loss.name (a LOSSES name, see losses.py, or a dotted path),
+              ELSE each run's model.criterion.
             - optimizer: an optimizer class. Default: optimizer.name (AdamW), over the
               model's paper settings.
             - scheduler: a function (optimizer, total_steps, **params) that returns an LR
@@ -106,44 +110,42 @@ class Experiment:
         self.given_inputs = {"dataset": dataset, "model": model, "loss": loss,
                              "optimizer": optimizer, "scheduler": scheduler, "metrics": metrics}
 
-        # the dataset: passed in, or its class found by name and built with data.params
-        dataset_cls, config.data.name = _resolve(
-            name=config.data.name, 
-            registry={}, 
-            kind="dataset", 
-            passed=None if dataset is None else type(dataset)
-        ) # TODO I realized my issue with the _pick function and this function -- they are fairly dense on presentation, I am trying to understand what their inputs resolve and how by jumping here and there and I get lost reading a fairly general description of _resolve. either _resolve needs a better docstring with a shart bulletpoint breakdown of inputs that explain the behavior better, or maybe you can add wrappers around _resolve for speficic users/kinds
-        if dataset_cls is None:
-            raise ValueError("pass a dataset, or name its class in data.name")
-        if dataset is None:
-            params = OmegaConf.to_container(config.data.params)
-            config.data.params = _with_defaults(dataset_cls, params, "dataset")
-            dataset = dataset_cls(**config.data.params)
-
-        # what every run reads from it: its splits, and a loader for each part
+        # the dataset: its splits, and a loader for each part
         if not (hasattr(dataset, "splits") and hasattr(dataset, "loader_for")):
-            raise TypeError(f"the dataset ({dataset_cls.__name__}) needs splits, a list of "
+            raise TypeError(f"the dataset ({type(dataset).__name__}) needs splits, a list of "
                             "{part: spec}, and loader_for(spec, batch_size, shuffle, fields)")
         self.dataset = dataset
+        config.data.name = f"{type(dataset).__module__}.{type(dataset).__qualname__}"
 
         # the model class: passed in, or found by name; its params over their defaults
-        self.model_cls, config.model.name = _resolve(
-            config.model.name, MODELS, "model", passed=model
+        self.model_cls, config.model.name = resolve(
+            name=config.model.name, registry=MODELS, kind="model", passed=model
         )
         if self.model_cls is None:
             raise ValueError("pass a model class, or name it in model.name")
         params = OmegaConf.to_container(config.model.params)
-        config.model.params = _with_defaults(self.model_cls, params, "model")
+        config.model.params = with_defaults(self.model_cls, params, "model")
+
+        # batch fields to load: inputs, then targets
+        if config.data.inputs is None:
+            config.data.inputs = input_names(self.model_cls)
+        self.fields = [*config.data.inputs, *config.data.targets]
 
         # its loss: passed in, found by name, or None for each run's model.criterion
-        self.loss_fn, config.loss.name = _resolve(config.loss.name, {}, "loss", passed=loss)
+        self.loss_fn, config.loss.name = resolve(
+            name=config.loss.name, registry=LOSSES, kind="loss", passed=loss
+        )
         if self.loss_fn is not None:
             params = OmegaConf.to_container(config.loss.params)
-            config.loss.params = _with_defaults(self.loss_fn, params, "loss")
+            config.loss.params = with_defaults(self.loss_fn, params, "loss")
+        elif not hasattr(self.model_cls, "criterion"):
+            raise TypeError(f"{self.model_cls.__name__} has no criterion: pass a loss, "
+                            "or name one in loss.name")
 
         # its optimizer (with Adam or AdamW, over the model's paper settings)
-        self.optimizer_cls, config.optimizer.name = _resolve(
-            config.optimizer.name, vars(torch.optim), "optimizer", passed=optimizer
+        self.optimizer_cls, config.optimizer.name = resolve(
+            name=config.optimizer.name, registry=vars(torch.optim), kind="optimizer",
+            passed=optimizer,
         )
         if self.optimizer_cls is None:
             raise ValueError("pass an optimizer class, or name it in optimizer.name")
@@ -152,24 +154,24 @@ class Experiment:
             config.optimizer.params = OmegaConf.merge(model_settings, config.optimizer.params)
 
         # its LR schedule, if any
-        self.schedule, config.scheduler.name = _resolve(
-            config.scheduler.name, SCHEDULERS, "scheduler", passed=scheduler
+        self.schedule, config.scheduler.name = resolve(
+            name=config.scheduler.name, registry=SCHEDULERS, kind="scheduler", passed=scheduler
         )
         if self.schedule is not None:
             params = OmegaConf.to_container(config.scheduler.params)
-            config.scheduler.params = _with_defaults(self.schedule, params, "scheduler")
+            config.scheduler.params = with_defaults(self.schedule, params, "scheduler")
 
         # what to score: the metrics experiment.metrics names, plus those passed in (which
         # the config records by name), then the dataset's; each run adds its model's
         metrics = dict(metrics or {})
         names = list(config.experiment.metrics)
         config.experiment.metrics = names + [name for name in metrics if name not in names]
-        named = {
-            name.rpartition(".")[2]: metrics.get(name) or _resolve(name, METRICS, "metric")[0]
-            for name in config.experiment.metrics
-        }
+        named = {}
+        for name in config.experiment.metrics:
+            metric = metrics.get(name) or resolve(name=name, registry=METRICS, kind="metric")[0]
+            named[name.rpartition(".")[2]] = metric
         dataset_metrics = getattr(dataset, "metrics", None) or {}
-        self.metrics = _merge_metrics(named, dataset_metrics, "the dataset")
+        self.metrics = merge_metrics(named, dataset_metrics, "the dataset")
 
     def replace(self, overrides=None, **inputs):
         """
@@ -179,37 +181,18 @@ class Experiment:
               {"optimizer": {"params": {"lr": 1e-3}}}.
             - inputs: objects to use instead, named as in __init__, e.g. dataset= with other
               splits for nested cross-validation.
-        Naming an input in overrides replaces the object passed for it in code. The copy keeps
-        the dataset, unless it gets a new one or its data.name or data.params change.
+        Naming an input in overrides replaces the object passed for it in code.
         """
         changes = OmegaConf.create(overrides or {})
         absent = object()
 
-        def changed(key):
-            return OmegaConf.select(changes, key, default=absent) is not absent
-
         # a name in the overrides replaces the object passed in code for that input
         given = dict(self.given_inputs)
         for name in ("model", "loss", "optimizer", "scheduler"):
-            if changed(f"{name}.name"):
+            if OmegaConf.select(changes, f"{name}.name", default=absent) is not absent:
                 given[name] = None
         given.update(inputs)
-
-        # the dataset: a new one, built again by name when its section changes, or this one
-        kept = {}
-        if "dataset" not in inputs:
-            if changed("data.name") or changed("data.params"):
-                if given["dataset"] is not None and not changed("data.name"):
-                    raise ValueError("data.params can't change a dataset passed in code; "
-                                     "pass the new one: replace(dataset=...)")
-                given["dataset"] = None
-            else:
-                given["dataset"], kept = self.dataset, {"data": self.config.data}
-
-        experiment = Experiment(OmegaConf.merge(self.given_config, kept, changes), **given)
-        if kept:  # a dataset built by name stays rebuildable by name in the copy
-            experiment.given_inputs["dataset"] = self.given_inputs["dataset"]
-        return experiment
+        return Experiment(OmegaConf.merge(self.given_config, changes), **given)
 
     def train(self, split_idx, logdir=None):
         """
@@ -233,11 +216,14 @@ class Experiment:
               part's scores, prefixed by the part's name, e.g. test_auc.
             - predictions: a table with a row per selection, part and sample: selection,
               part and sample_index, then a column per entry of the values that
-              experiment.predictions lists (e.g. logits_0); empty when it lists none.
+              experiment.predictions_csv lists (e.g. logits_0); empty when it lists none.
         """
-        # the run's best epochs: the trainer's, or from the summary its fit() wrote
+        # the run's best epochs: the trainer's, if it ran this split, or from its summary
         if trainer is not None:
-            bests, epochs_run = trainer.bests, len(trainer.history) # TODO should we maybe add a check that this trainer is for split_idx? may catch some leackage, but may also make things rigid unnecessarily
+            ran = trainer.config.get("runtime", {}).get("split_idx")  # None: not recorded
+            if ran is not None and ran != split_idx:
+                raise ValueError(f"this trainer ran split {ran}, not split {split_idx}")
+            bests, epochs_run = trainer.bests, len(trainer.history)
         else:
             logdir = self._split_logdir(split_idx)
             if logdir is None:
@@ -251,17 +237,19 @@ class Experiment:
         # one loader per test part, shared by the selections
         split, batch_size = self.dataset.splits[split_idx], self.config.experiment.batch_size
         loaders = {
-            part: self._loader_for(split[part], batch_size)
+            part: self.dataset.loader_for(split[part], batch_size, fields=self.fields)
             for part in split if part.startswith("test")
         }
 
         # test each selection's best weights on each part; no best epoch when the valid
-        # metric was NaN in every epoch (e.g. a diverged loss), so nothing to test # TODO what happens when no best epoch? does it print some error/warning? or just skip it silently? 
-        names = self.config.experiment.predictions  # values to tabulate; None: all # TODO experiment.predictions sounds vague even with the comment. can it be renamed to something like experiment.requested_predictions? and also, "values to tabulate" where exactly? could help understand it too
+        # metric was NaN in every epoch (e.g. a diverged loss): a warning, no test
+        names = self.config.experiment.predictions_csv  # values per test sample; None: all
         tabulate = names is None or len(names) > 0
         tests, tables = [], []
         for selection_metric, best in bests.items():
             if best["epoch"] is None:
+                warnings.warn(f"split {split_idx}: {selection_metric} was never finite, so it "
+                              "has no best epoch to test")
                 continue
             row = {
                 "selection": selection_metric, "epoch": best["epoch"], "epochs_run": epochs_run
@@ -292,8 +280,11 @@ class Experiment:
         """
         Train, then test on one split, and return test()'s results plus history (a row
         per epoch), n_params and minutes. Without experiment.logdir, the run uses a
-        temporary folder, which is deleted at the end.
+        temporary folder, which is deleted at the end. Models without forward go to
+        sklearn_fit.fit_sklearn, which returns the same.
         """
+        if not hasattr(self.model_cls, "forward"):  # scikit-learn-style: no Trainer
+            return fit_sklearn(self, split_idx)
         started = time.time()
         settings = self.config.experiment
 
@@ -317,14 +308,13 @@ class Experiment:
 
     def run(self, devices=None):
         """
-        Fit the splits in experiment.target_splits (default: all), and yield (split_idx,
-        result) pairs as the runs finish: in this process (devices=None), or one worker per
-        GPU id in devices.
+        Fit the splits in experiment.target_splits (default: all) and return {split_idx:
+        result}: in this process (devices=None), or one worker per GPU id in devices.
         """
         target_splits = self.config.experiment.target_splits  # split indices; None: all
         if target_splits is None:
             target_splits = range(len(self.dataset.splits))
-        return run_jobs(_run_split, list(target_splits), {"experiment": self}, devices)
+        return dict(run_jobs(_run_split, list(target_splits), {"experiment": self}, devices))
 
 
     # ================== Helper functions =====================
@@ -333,8 +323,8 @@ class Experiment:
     def _trainer(self, split_idx, logdir):
         """Build a run's Trainer, with a fresh model seeded with seed + split_idx."""
         if not hasattr(self.model_cls, "forward"):
-            raise TypeError(f"{self.model_cls.__name__} is scikit-learn-style; Experiment "
-                            "trains torch models, and sklearn_fit.fit_sklearn fits it")
+            raise TypeError(f"{self.model_cls.__name__} is scikit-learn-style: fit() fits "
+                            "it, but train() and test() run torch models only")
         config = OmegaConf.to_container(self.config, resolve=True)  # plain dicts and lists
         settings = config["experiment"]
         seed = settings["seed"] + split_idx
@@ -351,15 +341,15 @@ class Experiment:
         else:
             loss = model.criterion
         model_metrics = getattr(model, "metrics", None) or {}
-        metrics = _merge_metrics(self.metrics, model_metrics, f"model {self.model_cls.__name__}")
+        metrics = merge_metrics(self.metrics, model_metrics, f"model {self.model_cls.__name__}")
 
         scheduler_params = config["scheduler"]["params"]
         scheduler_fn = partial(self.schedule, **scheduler_params) if self.schedule else None
         split, batch_size = self.dataset.splits[split_idx], settings["batch_size"]
         return Trainer(
             model,
-            self._loader_for(split["train"], batch_size, shuffle=True),
-            self._loader_for(split["valid"], batch_size),
+            self.dataset.loader_for(split["train"], batch_size, True, fields=self.fields),
+            self.dataset.loader_for(split["valid"], batch_size, fields=self.fields),
             optimizer=self.optimizer_cls(model.parameters(), **config["optimizer"]["params"]),
             loss=loss,
             metrics=metrics,
@@ -375,14 +365,6 @@ class Experiment:
             **settings["trainer"],
         )
 
-    def _loader_for(self, samples, batch_size, shuffle=False): # TODO I see this used around the code, but the thing looks simple, we would benefit from showing that its dataset managing the loaders. can it be merged in place gracefully, is there anything need to be done with fields?
-        """
-        Build a loader for one part of a split (sample indices, or the dataset's own spec),
-        with the fields the data section lists.
-        """
-        fields = [*self.config.data.inputs, *self.config.data.targets]
-        return self.dataset.loader_for(samples, batch_size, shuffle, fields=fields)
-
     def _split_logdir(self, split_idx):
         """Return the run's folder under experiment.logdir (split_NN), or None without one."""
         logdir = self.config.experiment.logdir
@@ -391,12 +373,18 @@ class Experiment:
 
 def _predictions_table(values, names, selection_metric, part, sample_indices):
     """
-    Tabulate one test's predicted values, a row per sample: selection, part, sample_index,
-    then the values `names` lists (None: all but index), a column per value or per entry
-    of a value with several (e.g. logits_0, logits_1). # TODO maybe similarly to _resolve, this functiuon may work better if its docstring told a bit more about what the inputs can be with examples in a bullet point list?
+    Tabulate one test's predicted values for predictions.csv, a row per sample.
+        - values: what predict() returns, {name: array} with a row per sample, e.g.
+          {"logits": [n, 2], "label": [n], "index": [n]}.
+        - names: the values to keep, from experiment.predictions_csv, e.g. ["logits",
+          "label"]; None keeps all but index.
+        - selection_metric, part: the labels of every row, e.g. "valid_loss" and "test".
+        - sample_indices: each row's sample, e.g. the loader's ids at values["index"].
+    The columns: selection, part and sample_index, then one per value, or one per entry of a
+    value with several, e.g. logits_0 and logits_1.
     """
     if names is not None:
-        values = dict(zip(names, pick(values, names, needed_by="experiment.predictions")))
+        values = dict(zip(names, pick(values, names, needed_by="experiment.predictions_csv")))
     columns = {"selection": selection_metric, "part": part,
                "sample_index": np.asarray(sample_indices)}
     for name, value in values.items():
@@ -408,67 +396,6 @@ def _predictions_table(values, names, selection_metric, part, sample_indices):
         else:
             columns.update({f"{name}_{i}": value[:, i] for i in range(value.shape[1])})
     return pd.DataFrame(columns)
-
-
-def _resolve(name, registry, kind, passed=None):
-    """
-    Return one input of the experiment and the name the config records for it:
-        - passed in code (a class or function): it wins, named by its dotted path;
-        - else name: a registry key, or a dotted path (module.name) to import;
-        - else None, when nothing names it.
-    It finds the dataset class, model, loss, optimizer, scheduler and metrics.
-    """
-    if passed is not None:
-        if not hasattr(passed, "__qualname__"):  # e.g. MyNet(): each run builds its own
-            raise TypeError(f"{kind}= takes a class or function, not an object "
-                            f"({type(passed).__name__}); set its arguments in {kind}.params")
-        return passed, f"{passed.__module__}.{passed.__qualname__}"
-    if name is None:
-        return None, None
-    if name in registry:
-        return registry[name], name
-    module, _, attribute = str(name).rpartition(".")
-    if not module:
-        raise KeyError(f"no {kind} named {name!r}; use one of {sorted(registry)} or a dotted path")
-    return getattr(importlib.import_module(module), attribute), name
-
-
-def _with_defaults(function, params, kind): # TODO maybe move to utils?
-    """
-    Return params over the function's simple defaults (numbers, strings, booleans, None), so a
-    config shows what gets built. A name the function doesn't take raises, unless it takes
-    any (**kwargs).
-    """
-    parameters = inspect.signature(function).parameters
-    takes_any = any(p.kind is p.VAR_KEYWORD for p in parameters.values())
-    unknown = sorted(set(params) - set(parameters))
-    if unknown and not takes_any:
-        raise ValueError(f"{kind} {function.__name__} takes no params {unknown}")
-    simple = (bool, int, float, str, type(None))
-    defaults = {
-        name: parameter.default for name, parameter in parameters.items()
-        if parameter.default is not parameter.empty and isinstance(parameter.default, simple)
-    }
-    return {**defaults, **params}
-
-
-def _merge_metrics(metrics, more, source):
-    """
-    Return the metrics plus those `source` adds (the dataset's or a model's). A name used
-    twice raises an error, or only warns when both metrics use the same functions.
-    """
-    merged = dict(metrics)
-    for name, metric in more.items():
-        taken = merged.get(name)
-        if taken is None:
-            merged[name] = metric
-        elif (taken.per_batch_fn, taken.per_set_fn) == (metric.per_batch_fn, metric.per_set_fn):
-            warnings.warn(f"{source} defines the metric {name!r} again, with the same "
-                          "functions; it is scored once")
-        else:
-            raise ValueError(f"{source} defines a metric {name!r} that is already defined "
-                             "differently; rename one of them")
-    return merged
 
 
 def _run_split(split_idx, experiment):
