@@ -9,6 +9,8 @@ import torch
 from torch import nn
 from torch.nn.functional import cross_entropy
 
+from ..metrics import Metric
+
 
 BIB = """
 
@@ -139,6 +141,9 @@ class DICE(nn.Module):
         )
 
         self.init_weight()
+
+        # the loss terms, which an Experiment scores with its metrics
+        self.metrics = {"loss_terms": Metric(per_batch_fn=self.loss_terms)}
 
     def init_weight(self):
         for module in (

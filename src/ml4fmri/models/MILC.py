@@ -10,6 +10,8 @@ from torch import nn
 from torch.nn.functional import cross_entropy, softmax
 from types import SimpleNamespace
 
+from ..metrics import Metric
+
 
 BIB = """
 
@@ -96,6 +98,9 @@ class MILC(nn.Module):
         )
 
         self.init_weight()
+
+        # the loss terms, which an Experiment scores with its metrics
+        self.metrics = {"loss_terms": Metric(per_batch_fn=self.loss_terms)}
 
     def init_weight(self):
         for name, param in self.decoder.named_parameters():

@@ -13,6 +13,8 @@ from torch import nn
 from torch.nn import Conv1d, MaxPool1d, Linear, GRU
 import torch
 
+from ..metrics import Metric
+
 
 BIB = """
 
@@ -65,6 +67,9 @@ class FBNetGen(nn.Module):
         super().__init__()
 
         self.loss_terms = FBNetGenLoss(group_loss, sparsity_loss, sparsity_loss_weight)
+
+        # the loss terms, which an Experiment scores with its metrics
+        self.metrics = {"loss_terms": Metric(per_batch_fn=self.loss_terms)}
 
         model_cfg = SimpleNamespace(
             extractor_type=extractor_type,

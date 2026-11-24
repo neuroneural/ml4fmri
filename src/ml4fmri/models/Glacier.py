@@ -10,6 +10,8 @@ from torch import nn
 from torch.nn.functional import cross_entropy
 from types import SimpleNamespace
 
+from ..metrics import Metric
+
 
 BIB = """
 
@@ -129,6 +131,9 @@ class Glacier(nn.Module):
             nn.Linear(round(self.upscale2 * FC_dim), 1),
         )
         self.gta_dropout = nn.Dropout(0.35)
+
+        # the loss terms, which an Experiment scores with its metrics
+        self.metrics = {"loss_terms": Metric(per_batch_fn=self.loss_terms)}
 
     # ---- GTA pooling over time ----
     def gta_attention(self, x):

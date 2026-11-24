@@ -13,6 +13,8 @@ from torch import nn
 from torch.nn.functional import cross_entropy
 from torch.nn.init import trunc_normal_
 
+from ..metrics import Metric
+
 
 BIB = """
 
@@ -112,6 +114,9 @@ class BolT(nn.Module):
         self.classifierHead = nn.Linear(dim, n_classes)
 
         self._initialize_weights()
+
+        # the loss terms, which an Experiment scores with its metrics
+        self.metrics = {"loss_terms": Metric(per_batch_fn=self.loss_terms)}
 
     def _initialize_weights(self):
         # Initialize CLS token (simple normal, as in the original)

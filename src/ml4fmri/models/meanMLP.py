@@ -3,14 +3,16 @@ meanMLP: an MLP applied at every time point, with the logits averaged over time.
 
 It is also the template for model modules, which hold:
     - BIB: the paper's BibTeX
-    - OPTIMIZER: the paper's Adam settings
+    - OPTIMIZER: the paper's Adam settings, used under AdamW (the default) or Adam
     - __init__(input_size, output_size, **hyperparameters), defaults from the paper
     - forward(timeseries and/or fnc) -> {"logits": ..., plus what the loss needs}: argument
       names are batch fields (see ml4fmri.data), and the returned keys join the batch
     - criterion(...) -> the loss to backpropagate, one tensor, with arguments named like
       outputs and batch fields (logits, label)
     - loss_terms(...) -> {"loss_<term>": tensor}, only for a loss with several terms:
-      criterion returns their sum; log them with Metric(per_batch_fn=model.loss_terms)
+      criterion returns their sum
+    - self.metrics (optional): {name: Metric} an Experiment scores the model with, e.g.
+      {"loss_terms": Metric(per_batch_fn=self.loss_terms)}
     - DDP: DistributedDataParallel options, only for models with parameters outside the loss
 """
 
