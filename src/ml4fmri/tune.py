@@ -2,26 +2,28 @@
 Hyperparameter tuning on cross-validation folds: Sobol (or random) configs with successive
 halving over folds, or Optuna's TPE with pruning (optional: pip install optuna).
 
-The search space maps params, routed like cvbench params (see cv.resolve), to specs:
-    hidden_size: {type: int, range: [32, 512], scale: log}
-    dropout: {type: float, range: [0.0, 0.7], step: 0.05}
-    lr: {type: float, range: [1.0e-5, 1.0e-2], scale: log}
-    scheduler: {type: choice, values: [none, onecycle, cosine]}
-    pct_start: {type: float, range: [0.1, 0.5], when: {scheduler: onecycle}}
+The search space maps dotted config keys (see ml4fmri/config.yaml), as cvbench params set
+them, to specs:
+    model.params.hidden_size: {type: int, range: [32, 512], scale: log}
+    model.params.dropout: {type: float, range: [0.0, 0.7], step: 0.05}
+    optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-2], scale: log}
+    scheduler.name: {type: choice, values: [null, cosine, onecycle]}  # null: no schedule
+    scheduler.params.pct_start: {type: float, range: [0.1, 0.5], when: {scheduler.name: onecycle}}
 A `when` param is sampled only under its condition, which must come earlier in the space.
 
-Folds are built over `indices` only (e.g. an outer fold's training part, for nested CV).
+The folds are the splits of the experiment's dataset, e.g. inner folds within an outer
+fold's train and valid parts for nested CV (splits.make_splits(within=...)).
 A config's score on a fold is its test-part score at the best valid epoch of `select`,
 e.g. test_auc for ("valid_auc", "max"). Successive halving scores every config on one
 fold, keeps the best 1/halving for more folds, and so on until all folds.
 
 Results in save_dir:
-    tune_meta.json             # settings, space, seeds, tuning indices
+    tune_meta.json             # settings, space, seed, the experiment's config
     tuning_folds.csv           # trial, fold, params, score, epoch, n_params, minutes: every fit
     tuning_log.csv             # trial, params, folds, mean, sd, se: one row per trial
-    best.json                  # best and 1-SE configs, top trials, cvbench-ready params
+    best.json                  # best and 1-SE configs, top trials; params as dotted keys
     tuning_params.png          # score against each param
-    fold_records/fold_XX/indices.json, trials/<trial>/fold_XX/  # splits, Trainer logs
+    trials/<trial>/split_NN/   # each fit's Trainer logs
 """
 
 import json
@@ -33,84 +35,65 @@ from importlib.metadata import version
 import numpy as np
 import pandas as pd
 import yaml
+from omegaconf import OmegaConf
 from scipy.stats import qmc
 
-from .cv import fit_fold, make_splits
-from .data import make_inputs
-from .models import MODELS, input_names
-from .utils import run_jobs
+from .utils import nested, run_jobs
 
 FIT_COLUMNS = ["score", "epoch", "epochs_run", "n_params", "minutes"]
 
 
 def load_config(path):
-    """Read a YAML tuning config, to call tune(data, labels, **load_config(path))."""
+    """Read a YAML tuning config, to call tune(experiment, **load_config(path))."""
     with open(path) as handle:
         return yaml.safe_load(handle)
 
 
 def tune(
-    data,
-    labels,
-    model,
+    experiment,
     space,
-    fixed=None,
     trials=27,
-    folds=5,
     halving=3,
     select=("valid_loss", "min"),
     sampler="sobol",
-    indices=None,
-    val_ratio=0.2,
-    cv_seed=42,
-    val_seed=42,
     seed=42,
     devices=None,
     save_dir=None,
-    **trainer_kwargs,
 ):
     """
-    Tune `model` (name or class) over `space`; returns {"best", "one_se", "trials", "folds"}.
-
-    fixed : params for every trial, e.g. {"epochs": 200, "patience": 30}.
-    trials : configs to sample; Sobol and random drop duplicates.
-    folds, halving : CV folds, and the halving factor (None: every trial on every fold).
-    select : (valid column, "min" or "max") picking each fit's best epoch; its test
-        counterpart scores the config.
-    sampler : "sobol", "random" or "optuna".
-    indices : the samples to tune on (default all); logged in tune_meta.json.
-    seed : sampler seed; fold k's fits seed with seed + k, the same for every config.
-    devices, trainer_kwargs : as in cvbench.
+    Tune an experiment's settings over `space` on its dataset's splits, the folds; return
+    {"model", "select", "objective", "best", "one_se", "top", "trials", "folds"}.
+        - experiment: the Experiment to tune, e.g. on inner folds within an outer fold's
+          train and valid parts, for nested cross-validation; trials vary it by replace().
+        - space: {dotted config key: spec}, as in the module docstring.
+        - trials: the configs to sample; Sobol and random drop duplicates.
+        - halving: the halving factor over folds; None fits every trial on every fold.
+        - select: (valid column, "min" or "max") picking each fit's best epoch; its test
+          counterpart scores the config, e.g. test_auc for ("valid_auc", "max").
+        - sampler: "sobol", "random" or "optuna"; seed seeds it.
+        - devices: GPU ids, one worker per GPU; None fits one by one in this process.
     """
-    model_cls = MODELS[model] if isinstance(model, str) else model
-    labels = np.asarray(labels)
-    indices = np.arange(len(labels)) if indices is None else np.asarray(indices)
     space = {name: _parse(name, spec) for name, spec in space.items()}
     metric, mode = select
     objective = "test_" + metric.split("_", 1)[1]
     sign = 1 if mode == "min" else -1
+    folds = len(experiment.dataset.splits)
     budgets = _budgets(folds, halving)
 
-    # split only the tuning samples, then map back to sample indices in the dataset
-    splits = [
-        {part: indices[subset_indices] for part, subset_indices in split.items()}
-        for split in make_splits(labels[indices], folds, val_ratio, cv_seed, val_seed)
-    ]
+    # tune's settings over the experiment's: best epochs by `select`, scores only
+    base = experiment.replace({"experiment": {
+        "selection": [list(select)], "predictions_csv": [], "keep_checkpoints": False,
+    }})
+    model = base.model_cls.__name__
     started = datetime.now()
-    stamp = started.strftime("%Y%m%d_%H%M%S")
-    out_dir = os.fspath(save_dir or f"tune_{model_cls.__name__}_{stamp}")
-    for fold, split in enumerate(splits):
-        fold_dir = os.path.join(out_dir, "fold_records", f"fold_{fold:02d}")
-        os.makedirs(fold_dir, exist_ok=True)
-        with open(os.path.join(fold_dir, "indices.json"), "w") as handle:
-            json.dump({k: v.tolist() for k, v in split.items()}, handle, indent=2)
+    out_dir = os.fspath(save_dir or f"tune_{model}_{started:%Y%m%d_%H%M%S}")
+    os.makedirs(out_dir, exist_ok=True)
     meta = {
         "status": "running",
         "ml4fmri_version": version("ml4fmri"),
         "created": started.isoformat(timespec="seconds"),
-        "model": model_cls.__name__,
+        "model": model,
         "space": space,
-        "fixed": fixed,
         "trials": trials,
         "folds": folds,
         "halving": halving,
@@ -118,26 +101,14 @@ def tune(
         "select": list(select),
         "objective": objective,
         "sampler": sampler,
-        "seeds": {"cv_seed": cv_seed, "val_seed": val_seed, "seed": seed},
+        "seed": seed,
         "devices": devices,
-        "trainer_kwargs": trainer_kwargs,
-        "indices": indices.tolist(),
+        "experiment": OmegaConf.to_container(base.config),
     }
     _write_json(out_dir, "tune_meta.json", meta)
 
     # run (trial, fold) fits; each result goes to tuning_folds.csv as it finishes
-    shared = {
-        "model": model_cls,
-        "inputs": make_inputs(np.asarray(data), input_names(model_cls)),
-        "labels": labels,
-        "splits": splits,
-        "fixed": dict(fixed or {}),
-        "select": tuple(select),
-        "objective": objective,
-        "seed": seed,
-        "out_dir": out_dir,
-        "trainer_kwargs": trainer_kwargs,
-    }
+    shared = {"experiment": base, "objective": objective, "out_dir": out_dir}
     rows = []
 
     def evaluate(jobs):
@@ -180,17 +151,16 @@ def tune(
     def pick(row):
         return {
             "trial": int(row["trial"]),
-            "params": {k: _plain(row[k]) for k in params if pd.notna(row[k])},
+            "params": {k: _plain(row[k]) for k in params if _active(space[k], row)},
             **{k: _plain(row[k]) for k in ("mean", "sd", "se", "folds", "n_params")},
         }
 
     report = {
-        "model": model_cls.__name__,
+        "model": model,
         "select": list(select),
         "objective": objective,
         "best": pick(best),
         "one_se": pick(one_se),
-        "cvbench_params": {**(fixed or {}), **pick(best)["params"]},
         "top": [pick(row) for _, row in complete.head(5).iterrows()],
     }
     _write_json(out_dir, "best.json", report)
@@ -201,15 +171,12 @@ def tune(
     return {**report, "trials": table, "folds": pd.DataFrame(rows)}
 
 
-def _tune_job(job, model, inputs, labels, splits, fixed, select, objective, seed, out_dir,
-              trainer_kwargs):
-    """Fit one config on one fold; module-level so worker processes can run it."""
+def _tune_job(job, experiment, objective, out_dir):
+    """Fit one trial's config on one fold; module-level so worker processes can run it."""
     trial, fold, params = job
-    result = fit_fold(
-        model, inputs, labels, splits[fold], params={**fixed, **params},
-        logdir=os.path.join(out_dir, "trials", f"{trial:03d}", f"fold_{fold:02d}"),
-        selection=[select], seed=seed + fold, keep_checkpoints=False, **trainer_kwargs,
-    )
+    logdir = os.path.join(out_dir, "trials", f"{trial:03d}")  # its runs go in split_NN
+    result = experiment.replace(nested({**params, "experiment.logdir": logdir})).fit(fold)
+
     # no test row when the valid metric was never finite
     test = result["tests"][0] if result["tests"] else {}
     return {
@@ -336,7 +303,7 @@ def _summarize(rows, sign):
     """Summarize trials, one row each: params, folds, mean/sd/se of scores; complete, best first."""
     params = [c for c in rows.columns if c not in ["trial", "fold"] + FIT_COLUMNS]
     grouped = rows.groupby("trial")
-    table = grouped[params].first()
+    table = rows.drop_duplicates("trial").set_index("trial")[params]  # the same in every fold
     table["folds"] = grouped["score"].size()
     table["mean"] = grouped["score"].mean()
     table["sd"] = grouped["score"].std(ddof=1)
@@ -368,9 +335,11 @@ def _plot(table, space, objective, path):
     names = [name for name in space if name in table]
     fig, axes = plt.subplots(1, len(names), figsize=(3.2 * len(names), 3), squeeze=False)
     for ax, name in zip(axes[0], names):
-        spec, rows = space[name], table[table[name].notna()]
+        # the trials that sampled it; choices by position, so a null choice is plotted too
+        spec = space[name]
+        rows = table[[_active(spec, row) for _, row in table.iterrows()]]
         if spec["type"] == "choice":
-            x = rows[name].map({v: i for i, v in enumerate(spec["values"])})
+            x = rows[name].map(spec["values"].index)
             ax.set_xticks(range(len(spec["values"])), [str(v) for v in spec["values"]])
         else:
             x = rows[name]
