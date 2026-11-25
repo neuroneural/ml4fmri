@@ -91,6 +91,14 @@ def test_models_take_odd_sizes(toy_data, dims):
         assert model(timeseries)["logits"].shape == (len(y), C)
 
 
+def test_meanmlp_takes_hidden_layers(toy_data, dims):
+    X, y = toy_data
+    D, C = dims
+    timeseries = torch.as_tensor(make_inputs(X, ["timeseries"])["timeseries"])
+    model = MODELS["meanMLP"](D, C, num_layers=2)
+    assert model(timeseries)["logits"].shape == (len(y), C)
+
+
 def test_brainnetcnn_drops_out_only_in_training(toy_data, dims):
     X, _ = toy_data
     fnc = torch.as_tensor(make_inputs(X, ["fnc"])["fnc"])
