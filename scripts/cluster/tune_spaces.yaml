@@ -1,0 +1,109 @@
+# Search spaces for scripts/cluster/tune_model.py: per model, dotted config keys (see
+# ml4fmri/config.yaml) mapped to specs that tune() takes (see ml4fmri/tune.py).
+#   - Models the meanMLP paper tuned (meanMLP, LSTM, meanLSTM, Transformer, meanTransformer,
+#     DICE) keep its ranges; the others get ranges around their defaults.
+#   - Every torch model also gets the learning rate and AdamW's weight decay (default 0.01,
+#     or the model's OPTIMIZER setting).
+#   - Comments give each default, and the constraints a range must keep.
+
+LR:  # scikit-learn's logistic regression on the FNC's lower triangle
+  model.params.C: {type: float, range: [1.0e-4, 1.0e+1], scale: log}  # inverse L2 weight, default 1
+  model.params.class_weight: {type: choice, values: [null, balanced]}
+
+meanMLP:
+  model.params.hidden_size: {type: int, range: [32, 512], scale: log}  # default 160
+  model.params.dropout: {type: float, range: [0.1, 0.9], step: 0.05}   # default 0.49
+  optimizer.params.lr: {type: float, range: [1.0e-4, 1.0e-2], scale: log}  # default 5e-3
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
+
+LSTM:
+  model.params.hidden_size: {type: int, range: [32, 256], scale: log}  # default 210
+  model.params.num_layers: {type: int, range: [1, 3]}                  # default 1
+  model.params.bidirectional: {type: choice, values: [true, false]}    # default true
+  model.params.dropout: {type: float, range: [0.1, 0.9], step: 0.05}   # default 0.5, on the classifier input
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-3], scale: log}  # default 4e-5
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
+
+meanLSTM:
+  model.params.hidden_size: {type: int, range: [32, 256], scale: log}  # default 210
+  model.params.num_layers: {type: int, range: [1, 3]}                  # default 1
+  model.params.bidirectional: {type: choice, values: [true, false]}    # default true
+  model.params.dropout: {type: float, range: [0.1, 0.9], step: 0.05}   # default 0.5, on the classifier input
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-3], scale: log}  # default 4e-5
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
+
+Transformer:  # model width: head_hidden_size * num_heads
+  model.params.head_hidden_size: {type: int, range: [4, 128], scale: log}  # default 20
+  model.params.num_heads: {type: int, range: [1, 4]}                      # default 4
+  model.params.num_layers: {type: int, range: [1, 4]}                     # default 2
+  model.params.dropout: {type: float, range: [0.1, 0.9], step: 0.05}      # default 0.3, on the classifier input
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-2], scale: log} # default 2e-3
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
+
+meanTransformer:  # model width: head_hidden_size * num_heads
+  model.params.head_hidden_size: {type: int, range: [4, 128], scale: log}  # default 20
+  model.params.num_heads: {type: int, range: [1, 4]}                      # default 4
+  model.params.num_layers: {type: int, range: [1, 4]}                     # default 2
+  model.params.dropout: {type: float, range: [0.1, 0.9], step: 0.05}      # default 0.3, on the classifier input
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-2], scale: log} # default 2e-3
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
+
+MILC:  # window_size >= 9 (its CNN)
+  model.params.window_size: {type: choice, values: [10, 15, 20, 30]}     # default 20 time points
+  model.params.window_shift: {type: choice, values: [5, 10]}             # default 10
+  model.params.lstm_hidden_size: {type: int, range: [32, 128], scale: log}  # default 100, per direction
+  model.params.reg_param: {type: float, range: [1.0e-7, 1.0e-3], scale: log}  # L1 weight, default 1e-5
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-3], scale: log}    # default 2e-4
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
+
+DICE:  # the paper's space, without its ReduceLROnPlateau settings
+  model.params.lstm_hidden_size: {type: int, range: [20, 60]}               # default 50
+  model.params.lstm_num_layers: {type: int, range: [1, 2]}                  # default 1
+  model.params.lstm_bidirectional: {type: choice, values: [true, false]}    # default true
+  model.params.clf_hidden_size: {type: int, range: [16, 128], scale: log}   # default 64
+  model.params.clf_num_layers: {type: int, range: [0, 2]}                   # default 0
+  model.params.att_heads: {type: int, range: [1, 3]}                        # default 1
+  model.params.att_head_size: {type: int, range: [16, 64]}                  # default 48
+  model.params.att_dropout: {type: float, range: [0.0, 0.9], step: 0.05}    # default 0
+  model.params.reg_param: {type: float, range: [1.0e-8, 1.0e-4], scale: log}  # L1 weight, default 1e-6
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-3], scale: log}   # default 2e-4
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
+
+Glacier:  # embedding_size must split into n_heads_temporal heads
+  model.params.embedding_size: {type: choice, values: [16, 32, 48, 64]}     # default 48
+  model.params.n_heads_temporal: {type: choice, values: [1, 2, 4]}          # default 2
+  model.params.n_heads: {type: int, range: [1, 4]}                          # default 2, attention across regions
+  model.params.transformer_ff: {type: int, range: [32, 256], scale: log}    # default 100
+  model.params.transformer_dropout: {type: float, range: [0.0, 0.5], step: 0.05}  # default 0.1
+  model.params.reg_param: {type: float, range: [1.0e-8, 1.0e-4], scale: log}  # L1 weight, default 1e-7
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-3], scale: log}   # default 2e-4
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
+
+BolT:  # the slowest model; attn_drop, shift_coeff and fringe_coeff stay at their defaults
+  model.params.num_layers: {type: int, range: [1, 4]}                       # default 4
+  model.params.num_heads: {type: choice, values: [4, 12, 36]}               # default 36, of head_dim 20
+  model.params.window_size: {type: choice, values: [10, 20, 30]}            # default 20 time points
+  model.params.drop: {type: float, range: [0.0, 0.5], step: 0.05}           # default 0.1
+  model.params.lambda_cons: {type: float, range: [0.1, 10.0], scale: log}   # consistency loss weight, default 1
+  optimizer.params.lr: {type: float, range: [2.0e-5, 1.0e-3], scale: log}   # default 2e-4
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
+
+BNT:  # defaults set for 360 regions in its paper
+  model.params.pooled_nodes: {type: int, range: [4, 128], scale: log}       # default 100 clusters
+  model.params.hidden_size: {type: int, range: [64, 1024], scale: log}      # default 1024, the attention's feed-forward size
+  model.params.n_heads: {type: choice, values: [1, 2, 4, 8]}                # default 4
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-3], scale: log}   # default 1e-4
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}  # default 1e-4
+
+FBNetGen:
+  model.params.window_size: {type: int, range: [4, 16]}                     # default 4 time points
+  model.params.embedding_size: {type: int, range: [8, 64], scale: log}      # default 16
+  model.params.num_gru_layers: {type: int, range: [1, 4]}                   # default 4
+  model.params.graph_generation: {type: choice, values: [product, linear]}  # default product
+  model.params.sparsity_loss_weight: {type: float, range: [1.0e-4, 1.0e+2], scale: log}  # default 0.1; the paper code's is about 18 here
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-3], scale: log}   # default 1e-4
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}  # default 1e-4
+
+BrainNetCNN:  # no model hyperparameters
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-3], scale: log}   # default 1e-4
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}  # default 1e-4
