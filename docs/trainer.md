@@ -36,6 +36,12 @@ Each epoch:
 
 Every GPU runs the same code on its share of batches. Their results are combined before the row is written; only one process writes files.
 
+An interrupted run continues with `fit(resume=True)` on a Trainer built as before, with the same `logdir`:
+
+- it restores the weights, optimizer, LR schedule, history and best epochs from `checkpoints/last.pt`, which `save_last` writes after every epoch, and continues from the next epoch;
+- it refuses another number of epochs, batches per epoch or processes;
+- random states aren't saved, so shuffling and dropout draw other numbers than in an uninterrupted run, and the results differ slightly.
+
 ## Three ways a metric adds up
 
 A `Metric` has one or two functions, and which ones it has decides how a pass combines it over batches and GPUs:

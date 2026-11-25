@@ -145,13 +145,17 @@ class CheckpointWriter:
 
 
 class RunLog:
-    """A run's text files, written only when `active`: log.txt, epochs.csv, JSON and YAML."""
+    """
+    A run's text files, written only when `active`: log.txt, epochs.csv, JSON and YAML.
+    log.txt starts empty, unless `append` keeps its lines, e.g. for a resumed run.
+    """
 
-    def __init__(self, logdir, active=True, verbose=True):
+    def __init__(self, logdir, active=True, verbose=True, append=False):
         self.logdir, self.active, self.verbose, self.rows = logdir, active, verbose, 0
         if active:
             os.makedirs(logdir, exist_ok=True)
-            open(os.path.join(logdir, "log.txt"), "w").close()
+            if not append:
+                open(os.path.join(logdir, "log.txt"), "w").close()
 
     def line(self, message):
         """Add a timestamped line to log.txt, and print it when verbose."""
@@ -236,13 +240,13 @@ class GPUMonitor:
 
 # ===== Jobs: here one by one, or in one worker process per GPU =====
 
-# TODO review later how run_jobs and devices=[0, 1, 2, 3] work
 def run_jobs(function, jobs, shared, devices=None):
     """
     Yield (job, function(job, **shared)) for each job: in this process, or, with `devices`,
-    in one spawned worker per GPU id (results then come in completion order). `function`
-    and `shared` reach the workers by value (cloudpickle), so they may hold lambdas and
-    classes defined in a script or notebook.
+    in one spawned worker per GPU id (results then come in completion order). GPU ids count
+    the GPUs this process sees, e.g. a SLURM job's: 0 is the first in CUDA_VISIBLE_DEVICES.
+    `function` and `shared` reach the workers by value (cloudpickle), so they may hold
+    lambdas and classes defined in a script or notebook.
     """
     if not devices:
         for job in jobs:
@@ -263,12 +267,17 @@ def _run_parallel(function, jobs, shared, devices):
     # by name, which a lambda, or a class defined in a notebook, doesn't have
     payload = cloudpickle.dumps((function, shared))
 
-    # start one worker per device, each seeing only its own GPU
+    # start one worker per device, each seeing only its own GPU, picked among the GPUs this
+    # process sees (SLURM may list them by their numbers on the node, e.g. "2,3")
     workers, visible = [], os.environ.get("CUDA_VISIBLE_DEVICES")
+    gpus = visible.split(",") if visible else None
+    if gpus and max(devices) >= len(gpus):
+        raise ValueError(f"devices {devices} ask for more GPUs than the {len(gpus)} this "
+                         f"process sees (CUDA_VISIBLE_DEVICES={visible})")
     try:
         for device in devices:
             todo.put(None)  # one stop signal per worker, queued after all jobs
-            os.environ["CUDA_VISIBLE_DEVICES"] = str(device)
+            os.environ["CUDA_VISIBLE_DEVICES"] = gpus[device] if gpus else str(device)
             worker = ctx.Process(target=_worker, args=(payload, todo, done))
             worker.start()
             workers.append(worker)

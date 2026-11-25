@@ -77,8 +77,8 @@ class Trainer:
         DistributedDataParallel options, e.g. {"find_unused_parameters": True} for models
         with parameters that don't reach the loss (see a model's DDP attribute).
     save_last : bool
-        Write checkpoints/last.pt after every epoch, deleted once fit() completes; 
-        TODO later: resume not implemented yet.
+        Write checkpoints/last.pt after every epoch, deleted once fit() completes;
+        fit(resume=True) continues an interrupted run from it.
     verbose : bool
         Print log lines; log.txt gets them regardless.
     config : dict or OmegaConf config, optional
@@ -149,12 +149,17 @@ class Trainer:
         # predict() may come before any fit(), e.g. on a past run's checkpoints
         self.prepared, self.loaded = False, None
 
-    def fit(self):
-        """Train all epochs (or until early stop); return the report on best epochs."""
-        self._setup()
+    def fit(self, resume=False):
+        """
+        Train all epochs (or until early stop); return the report on best epochs.
+            - resume: continue an interrupted run from logdir's checkpoints/last.pt (see
+              save_last), if there is one, at the epoch after the last one saved; the
+              epochs, batches per epoch and processes must be the same as before.
+        """
+        start_epoch = self._setup(resume)
         stopped = False
 
-        for epoch in range(self.epochs):
+        for epoch in range(start_epoch, self.epochs):
             start = time.time()
             self._set_epoch(epoch)  # e.g. a loss-weight curriculum
 
@@ -241,8 +246,11 @@ class Trainer:
     # =================== Under-the-hood methods ===================
 
 
-    def _setup(self):
-        """Fit objects to the hardware, build the scheduler, reset run state, open run files."""
+    def _setup(self, resume=False):
+        """
+        Fit objects to the hardware, build the scheduler, set the run state (an interrupted
+        run's, when resuming), open run files; return the first epoch to run.
+        """
         self._prepare()
 
         # build the LR scheduler on this process's share of train batches; not passed to
@@ -260,10 +268,20 @@ class Trainer:
         self.history, self.last_improved, self.loaded = [], 0, None
         self.started = time.time()
 
-        # setup run files, written by rank 0 only: logs, the config with facts about this run, 
-        # and checkpoints from a background thread
+        # restore an interrupted run's state when resuming; the schedule must stay the same
+        self.schedule = {"epochs": self.epochs, "batches": len(self.loaders["train"]),
+                         "processes": self.accelerator.num_processes}
+        last = os.path.join(self.logdir, "checkpoints", "last.pt")
+        start_epoch = self._restore(last) + 1 if resume and os.path.exists(last) else 0
+
+        # setup run files, written by rank 0 only: logs (a resumed run keeps log.txt, and
+        # epochs.csv is rewritten with its restored epochs), the config with facts about this
+        # run, and checkpoints from a background thread
         is_main = self.accelerator.is_main_process
-        self.log = RunLog(self.logdir, active=is_main, verbose=self.verbose)
+        self.log = RunLog(self.logdir, active=is_main, verbose=self.verbose,
+                          append=start_epoch > 0)
+        for row in self.history:
+            self.log.row(row)
         self.writer = CheckpointWriter(os.path.join(self.logdir, "checkpoints"), active=is_main)
         facts = {
             "processes": self.accelerator.num_processes,
@@ -281,6 +299,10 @@ class Trainer:
                 self.monitor = GPUMonitor(self.accelerator.device)
             except Exception as error:  # e.g. no nvidia-ml-py; never fail a run for it
                 self.log.line(f"GPU utilization and power not logged: {error}")
+
+        if start_epoch:
+            self.log.line(f"resumed from {last} at epoch {start_epoch}")
+        return start_epoch
 
     def _prepare(self):
         """Fit the model, optimizer and loaders to the hardware, once: in fit() or predict()."""
@@ -376,6 +398,8 @@ class Trainer:
         """Save what resuming the run needs as last.pt, in the background."""
         self.writer.save({
             "epoch": epoch,
+            "schedule": self.schedule,
+            "minutes": (time.time() - self.started) / 60,
             "model": self._unwrapped_model().state_dict(),
             "optimizer": self.optimizer.state_dict(),
             "scheduler": self.scheduler and self.scheduler.state_dict(),
@@ -383,6 +407,28 @@ class Trainer:
             "bests": self.bests,
             "last_improved": self.last_improved,
         }, ["last"])
+
+    def _restore(self, path):
+        """Load an interrupted run's state from last.pt; return the last epoch it finished."""
+        # last.pt is this run's own file; its history may hold numpy values, which
+        # weights_only loading refuses
+        state = torch.load(path, map_location="cpu", weights_only=False)
+        saved = state.get("schedule")
+        if saved != self.schedule:
+            raise ValueError(f"{path} was saved with the schedule {saved}, not {self.schedule}; "
+                             "resume with the same one, or delete the file to start over")
+        self._unwrapped_model().load_state_dict(state["model"])
+        self.optimizer.load_state_dict(state["optimizer"])
+        if self.scheduler is not None:
+            self.scheduler.load_state_dict(state["scheduler"])
+        self.history, self.bests = state["history"], state["bests"]
+        self.last_improved = state["last_improved"]
+        self.started -= 60 * state["minutes"]  # count the minutes before the interruption too
+
+        # continue the train loader's epoch count, which seeded samplers shuffle by
+        # (accelerate counts from 0 again in a new process)
+        self.loaders["train"].set_epoch(state["epoch"] + 1)
+        return state["epoch"]
 
     def _load_best(self, selection):
         """Load a selection's best weights from disk, unless they're already loaded."""
