@@ -215,7 +215,7 @@ class Experiment:
             - tests: a row per selection with its best epoch, its valid scores and each test
               part's scores, prefixed by the part's name, e.g. test_auc.
             - predictions: a table with a row per selection, part and sample: selection,
-              part and sample_index, then a column per entry of the values that
+              part and sample_id, then a column per entry of the values that
               experiment.predictions_csv lists (e.g. logits_0); empty when it lists none.
         """
         # the run's best epochs: the trainer's, if it ran this split, or from its summary
@@ -259,12 +259,12 @@ class Experiment:
                 values = trainer.predict(loader, selection=selection_metric)
                 row.update({f"{part}_{k}": v for k, v in trainer.evaluate(values).items()})
 
-                # tabulate the predictions, by sample index (the loader's ids, if any)
+                # tabulate the predictions, by sample id (the loader's ids, if any)
                 if tabulate:
                     ids = getattr(loader.dataset, "ids", None)  # else positions in the part
-                    sample_indices = values["index"] if ids is None else ids[values["index"]]
+                    sample_ids = values["index"] if ids is None else ids[values["index"]]
                     tables.append(_predictions_table(
-                        values, names, selection_metric, part, sample_indices
+                        values, names, selection_metric, part, sample_ids
                     ))
             tests.append(row)
         predictions = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
@@ -371,7 +371,7 @@ class Experiment:
         return os.path.join(logdir, f"split_{split_idx:02d}") if logdir else None
 
 
-def _predictions_table(values, names, selection_metric, part, sample_indices):
+def _predictions_table(values, names, selection_metric, part, sample_ids):
     """
     Tabulate one test's predicted values for predictions.csv, a row per sample.
         - values: what predict() returns, {name: array} with a row per sample, e.g.
@@ -379,14 +379,14 @@ def _predictions_table(values, names, selection_metric, part, sample_indices):
         - names: the values to keep, from experiment.predictions_csv, e.g. ["logits",
           "label"]; None keeps all but index.
         - selection_metric, part: the labels of every row, e.g. "valid_loss" and "test".
-        - sample_indices: each row's sample, e.g. the loader's ids at values["index"].
-    The columns: selection, part and sample_index, then one per value, or one per entry of a
+        - sample_ids: each row's sample, e.g. the loader's ids at values["index"].
+    The columns: selection, part and sample_id, then one per value, or one per entry of a
     value with several, e.g. logits_0 and logits_1.
     """
     if names is not None:
         values = dict(zip(names, pick(values, names, needed_by="experiment.predictions_csv")))
     columns = {"selection": selection_metric, "part": part,
-               "sample_index": np.asarray(sample_indices)}
+               "sample_id": np.asarray(sample_ids)}
     for name, value in values.items():
         if name == "index":
             continue

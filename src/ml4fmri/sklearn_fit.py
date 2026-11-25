@@ -61,11 +61,11 @@ def fit_sklearn(experiment, split_idx):
         meter.sync()
         scores.update({f"{part}_{k}": v for k, v in meter.compute().items()})
 
-        # a test part's predictions, by sample index (the loader's ids, if any)
+        # a test part's predictions, by sample id (the loader's ids, if any)
         if part.startswith("test") and (names is None or len(names) > 0):
             values, ids = meter.sample_values, getattr(loader.dataset, "ids", None)
-            sample_indices = values["index"] if ids is None else ids[values["index"]]
-            tables += [_predictions_table(values, names, selection, part, sample_indices)
+            sample_ids = values["index"] if ids is None else ids[values["index"]]
+            tables += [_predictions_table(values, names, selection, part, sample_ids)
                        for selection, _ in settings.selection]
 
     # one history row, and the same test row under every selection

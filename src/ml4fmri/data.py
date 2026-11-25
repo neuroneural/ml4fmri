@@ -81,11 +81,13 @@ class ArrayDataset(Dataset):
           for missing parts and overlaps;
         - loader_for(sample_indices, batch_size, shuffle, fields): a loader over those samples
           whose batches hold the named fields and "index" (make_loader);
-        - metrics (optional): {name: Metric} that score every model run on it.
+        - metrics (optional): {name: Metric} that score every model run on it;
+        - sample_ids (optional): the samples' ids, e.g. subject codes, which name them in
+          predictions.csv; default: their positions.
     Arrays pickle, so the dataset can travel to worker processes with its experiment.
     """
 
-    def __init__(self, splits, metrics=None, **arrays):
+    def __init__(self, splits, metrics=None, sample_ids=None, **arrays):
         self.arrays = {name: np.asarray(values) for name, values in arrays.items()}
         lengths = {name: len(values) for name, values in self.arrays.items()}
         if len(set(lengths.values())) > 1:
@@ -93,6 +95,15 @@ class ArrayDataset(Dataset):
         check_splits(splits, len(self))
         self.splits = splits
         self.metrics = metrics or {}
+
+        # the samples' ids: one per row and unique, so predictions name each sample once
+        self.sample_ids = np.arange(len(self)) if sample_ids is None else np.asarray(sample_ids)
+        if len(self.sample_ids) != len(self):
+            raise ValueError(f"sample_ids has {len(self.sample_ids)} entries for "
+                             f"{len(self)} samples")
+        if len(np.unique(self.sample_ids)) != len(self):
+            raise ValueError("sample_ids must be unique; duplicates would make predictions "
+                             "ambiguous")
 
     def __len__(self):
         return len(next(iter(self.arrays.values())))
@@ -111,4 +122,4 @@ class ArrayDataset(Dataset):
         names = list(self.arrays) if fields is None else list(fields)
         arrays = pick(self.arrays, names, needed_by="the loader")
         batch_fields = {name: array[sample_indices] for name, array in zip(names, arrays)}
-        return make_loader(batch_fields, batch_size, shuffle, ids=sample_indices)
+        return make_loader(batch_fields, batch_size, shuffle, ids=self.sample_ids[sample_indices])
