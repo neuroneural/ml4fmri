@@ -1,5 +1,5 @@
 """
-Cross-validation benchmark of ml4fmri models on fMRI time series, with the model inputs it
+Module for cross-validation benchmarking of ml4fmri models on fMRI time series, with the model inputs it
 builds from them by name: "timeseries" (z-scored) and "fnc" (functional connectivity
 matrices). Its results come back as a report.Report.
 
@@ -34,8 +34,10 @@ Layout of a results directory:
 
 Notes
 -----
-- Data are time series (B, T, D) with integer labels (B,); models get input_size=D,
-  output_size=n_classes, and their inputs from make_inputs.
+- Data are time series (B, T, D), from which cvbench builds the inputs models take
+  (make_inputs), or model inputs by name, used as given, e.g. {"fnc": matrices (B, D, D)}:
+  then the default models are those the inputs can feed. Labels are integers (B,); models
+  get input_size=D, the inputs' last axis, and output_size=n_classes.
 - devices=[0, 1, ...] runs (model, fold) fits in parallel, one worker process per GPU;
   custom models reach the workers by value, so a notebook or script can define them.
   Under torchrun keep devices=None: each fit then runs DDP across the launched processes.
@@ -63,10 +65,14 @@ from .report import Report
 from .splits import make_splits
 from .utils import nested, run_jobs
 
-logging.basicConfig(
-    format="%(name)s %(levelname)s: %(message)s",
-    level=logging.INFO,
-)
+# progress lines through cvbench's own handler; importing ml4fmri leaves logging alone
+LOGGER = logging.getLogger("cvbench")
+if not LOGGER.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(name)s %(levelname)s: %(message)s"))
+    LOGGER.addHandler(handler)
+    LOGGER.setLevel(logging.INFO)
+    LOGGER.propagate = False  # no second copy through the root logger's handlers
 
 
 def zscore(x, axis=1, eps=1e-8):
@@ -106,7 +112,6 @@ def cvbench(
     data,
     labels,
     models=None,
-    custom_models=None,
     params=None,
     n_folds: int = 10,
     val_ratio: float = 0.2,
@@ -119,22 +124,23 @@ def cvbench(
     sample_ids=None,
     save_dir=None,
     save_checkpoints: bool = True,
-    **trainer_kwargs,
 ):
     """
     Run cross-validation across models and return a Report.
 
     Parameters
     ----------
-    data : array (B, T, D)
+    data : time series (B, T, D), or model inputs by name, used as given, e.g. {"fnc": FNC
+        matrices (B, D, D)}; then the default models are those the inputs can feed.
     labels : array (B,)
-    models : "lite" | "all" | "ts" | "fnc" | a model name | list of names. Default: "lite"
-        on CPU, "all" when a GPU or Apple MPS is available.
-    custom_models : model class (or list) following the ml4fmri model contract (see
-        ml4fmri.models.meanMLP); run alongside the bundled ones, or replacing same-named ones.
+    models : "lite" | "all" | "ts" | "fnc" | a model name | your model class | a list of
+        these, e.g. ["lite", MyNet]. Default: "lite" on CPU, "all" when a GPU or Apple MPS is
+        available. Your classes follow the ml4fmri model contract (see ml4fmri.models.meanMLP);
+        one named like a bundled model replaces it.
     params : config overrides as dotted keys (see ml4fmri/config.yaml), for every model or
         as {model name: overrides}, e.g. {"experiment.epochs": 100, "optimizer.params.lr":
-        1e-3, "model.params.hidden_size": 64}. Model defaults are their papers'.
+        1e-3, "model.params.hidden_size": 64, "experiment.trainer.mixed_precision": "bf16"}.
+        Model defaults are their papers'.
     n_folds, val_ratio, cv_seed, val_seed : stratified folds; valid is val_ratio of each
         fold's training part.
     splits : ready folds instead, from splits.make_splits, e.g. stratified by label and site or
@@ -148,55 +154,60 @@ def cvbench(
     sample_ids : unique ids (B,) logged with the predictions; default: sample indices.
     save_dir : results directory; default ./cvbench_<timestamp>/, False keeps results in memory.
     save_checkpoints : keep each fit's best-weight checkpoints.
-    trainer_kwargs : extra Trainer arguments, e.g. mixed_precision="bf16", compile=True.
     """
-    LOGGER = logging.getLogger("cvbench")
     state = PartialState()  # process info (rank, main or not), across processes under torchrun
 
-    # check data
-    data = np.asarray(data)
+    # the data: model inputs by name, used as given, or time series to build them from
     labels = np.asarray(labels)
-    if data.shape[0] != labels.shape[0]:
-        raise ValueError(f"data has {data.shape[0]} samples but labels has {labels.shape[0]}")
-    if data.ndim != 3:
-        raise ValueError(f"data needs 3 dimensions (samples, time, features); got {data.shape}")
-    # check for NaNs
-    if np.isnan(data).any():
-        warnings.warn("Found NaN values in 'data' array", UserWarning)
+    if isinstance(data, dict):
+        inputs = {name: np.asarray(values) for name, values in data.items()}
+        available, arrays = list(inputs), inputs
+    else:
+        data = np.asarray(data)
+        if data.ndim != 3:
+            raise ValueError(f"data needs 3 dimensions (samples, time, regions); got {data.shape}")
+        if data.shape[1] == data.shape[2] and np.allclose(data, data.transpose(0, 2, 1)):
+            raise ValueError("data looks like FNC matrices (square and symmetric); pass them by "
+                             "name: cvbench({'fnc': data}, labels)")
+        inputs, available, arrays = None, ["timeseries", "fnc"], {"data": data}
+
+    # check samples, NaNs and the input size models get (the last axis)
+    for name, values in arrays.items():
+        if len(values) != len(labels):
+            raise ValueError(f"{name} has {len(values)} samples but labels has {len(labels)}")
+        if np.isnan(values).any():
+            warnings.warn(f"Found NaN values in {name!r}", UserWarning)
     if np.isnan(labels).any():
         warnings.warn("Found NaN values in 'labels' array", UserWarning)
+    sizes = {name: values.shape[-1] for name, values in arrays.items()}
+    if len(set(sizes.values())) > 1:
+        raise ValueError(f"the inputs disagree on their last axis, the models' input_size: "
+                         f"{sizes}")
 
-    B, T, D = data.shape
+    B, D = len(labels), next(iter(sizes.values()))
+    T = data.shape[1] if inputs is None else None  # time points, when built from time series
     C = np.unique(labels).shape[0]
     if C < 2:
         raise ValueError(f"labels need at least 2 classes; got {C}")
 
-    ## sample identifiers: default to positional, but let the caller supply real IDs
-    sample_ids_provided = sample_ids is not None
-    if sample_ids is None:
-        sample_ids = np.arange(B)
-    else:
-        sample_ids = np.asarray(sample_ids)
-        if sample_ids.shape[0] != B:
-            raise ValueError(f"sample_ids has {sample_ids.shape[0]} entries but data has "
-                             f"{B} samples")
-        if len(np.unique(sample_ids)) != B:
-            raise ValueError("sample_ids must be unique; duplicates would make the logged "
-                             "predictions ambiguous")
-
-    LOGGER.info(f"Got DATA in shape {data.shape} and LABELS in shape {labels.shape}")
+    shapes = {name: values.shape for name, values in arrays.items()}
+    LOGGER.info(f"Got {shapes} and labels in shape {labels.shape}")
     LOGGER.info(f"Unique labels: {np.unique(labels)}, Counts: {np.bincount(labels)}")
-    LOGGER.info(f"Assuming that (#Samples = {B}, Time = {T}, #Features = {D})")
 
     # the models: a set, names or custom classes; by default all on a GPU or Apple MPS, the
     # lite ones otherwise
     if models is None:
         accelerated = torch.cuda.is_available() or torch.backends.mps.is_available()
         models = "all" if accelerated else "lite"
-    final_model_dict = select_models(models, custom_models)
+    final_model_dict = select_models(models, available)
     LOGGER.info(f"Running models: {list(final_model_dict)}")
-    if D * D > 10000 and any("fnc" in input_names(cls) for cls in final_model_dict.values()):
-        LOGGER.warning(f"HIGH DIM FNC: Given input time series with {D} features, the FNC matrices derived for FNC models will have {D*D} elements")
+    skipped = [name for name in select_models(models) if name not in final_model_dict]
+    if skipped:
+        LOGGER.info(f"Skipping {skipped}: they take inputs the data doesn't have")
+    takes_fnc = any("fnc" in input_names(cls) for cls in final_model_dict.values())
+    if inputs is None and D * D > 10000 and takes_fnc:
+        LOGGER.warning(f"HIGH DIM FNC: Given input time series with {D} features, the FNC "
+                       f"matrices derived for FNC models will have {D*D} elements")
 
     # split samples into folds (train/valid/test sample indices), unless they're given;
     # the dataset checks them
@@ -219,12 +230,14 @@ def cvbench(
         out_dir = os.fspath(save_dir)
     write = out_dir is not None and state.is_main_process
 
-    # one dataset of the folds and the inputs the models take (timeseries, fnc), each built once
-    names = sorted({name for model in final_model_dict.values() for name in input_names(model)})
-    dataset = ArrayDataset(splits, **make_inputs(data, names), label=labels)
+    # one dataset of the folds and the model inputs: built once from time series, or as given
+    if inputs is None:
+        names = sorted({name for cls in final_model_dict.values() for name in input_names(cls)})
+        inputs = make_inputs(data, names)
+    dataset = ArrayDataset(splits, sample_ids=sample_ids, **inputs, label=labels)
 
     # one experiment per model: cvbench's settings, then the params, over the package defaults
-    per_model = bool(params) and all(isinstance(v, dict) for v in params.values())
+    per_model = bool(params) and set(params) <= set(final_model_dict)  # keys: model names
     experiments = {}
     for name, model_cls in final_model_dict.items():
         config = OmegaConf.create({
@@ -236,7 +249,6 @@ def cvbench(
                 "seed": int(init_seed),
                 "logdir": out_dir and os.path.join(out_dir, "runs", name),
                 "keep_checkpoints": bool(save_checkpoints),
-                "trainer": trainer_kwargs,
             },
         })
         overrides = nested(params.get(name, {}) if per_model else params or {})
@@ -246,8 +258,7 @@ def cvbench(
     if write:
         os.makedirs(out_dir, exist_ok=True)
         LOGGER.info(f"Saving results to: {out_dir}")
-        _write_records(out_dir, splits, sample_ids if sample_ids_provided else None,
-                       final_model_dict.values())
+        _write_records(out_dir, splits, sample_ids, final_model_dict.values())
 
     # write the run's meta information
     meta = {
@@ -260,11 +271,12 @@ def cvbench(
         "custom_models": [m for m, cls in final_model_dict.items() if cls is not MODELS.get(m)],
         "data": {
             "n_samples": int(B),
-            "n_timepoints": int(T),
+            "inputs": list(inputs),
+            "n_timepoints": None if T is None else int(T),
             "input_size": int(D),
             "n_classes": int(C),
             "class_counts": {str(k): int(v) for k, v in zip(*np.unique(labels, return_counts=True))},
-            "sample_ids_provided": bool(sample_ids_provided),
+            "sample_ids_provided": sample_ids is not None,
         },
         "cv": {"n_folds": int(n_folds), "val_ratio": float(val_ratio),
                "splits_given": splits_given},
@@ -274,7 +286,6 @@ def cvbench(
             "selection": [list(s) for s in selection],
             "devices": devices,
             "world_size": state.num_processes,
-            "trainer_kwargs": trainer_kwargs,
         },
         "save_checkpoints": bool(save_checkpoints),
     }
@@ -283,7 +294,7 @@ def cvbench(
     # run one job per (model, fold): here, or in one worker per GPU
     jobs = [(name, fold_idx) for name in experiments for fold_idx in range(n_folds)]
     shared = {"experiments": experiments, "n_classes": int(C)}
-    results = run_jobs(_run_job, jobs, shared, devices)
+    results = run_jobs(_fit_with_confusion_counts, jobs, shared, devices)
 
     # one table per log, rows by (model, fold): parallel workers finish in any order
     def collect(logs):
@@ -302,10 +313,7 @@ def cvbench(
         if result["tests"]:
             test_logs.append(pd.DataFrame(result["tests"]).assign(
                 **stamp, n_params=result["n_params"], minutes=result["minutes"]))
-            predictions = result["predictions"].assign(**stamp)
-            sample_indices = predictions.pop("sample_index").to_numpy()
-            predictions.insert(0, "sample_id", sample_ids[sample_indices])
-            prediction_logs.append(predictions)
+            prediction_logs.append(result["predictions"].assign(**stamp))
 
         if state.is_main_process and result["tests"]:
             first = result["tests"][0]
@@ -357,7 +365,7 @@ def _write_meta(meta, out_dir):
             json.dump(meta, f, indent=2, default=str)
 
 
-def _run_job(job, experiments, n_classes):
+def _fit_with_confusion_counts(job, experiments, n_classes):
     """
     Fit one (model, fold) job and add each test's confusion counts, from its predictions;
     module-level so worker processes can run it.
