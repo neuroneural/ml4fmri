@@ -49,33 +49,50 @@ MODEL_SETS["ts"] = [n for n in MODEL_SETS["all"] if input_names(MODELS[n]) == ["
 MODEL_SETS["fnc"] = [n for n in MODEL_SETS["all"] if "fnc" in input_names(MODELS[n])]
 
 
-def select_models(models, custom_models=None):
+def select_models(models, available=None):
     """
-    Return {name: model class}: the custom models first, then the bundled ones selected.
-        - models: a set's name in MODEL_SETS (all, lite, ts, fnc), a model name, or a list
-          of names;
-        - custom_models: a model class or a list of them, following the model contract (see
-          meanMLP); one named like a selected bundled model replaces it.
+    Return {name: model class} for models given as:
+        - a set's name in MODEL_SETS (all, lite, ts, fnc), or a model name;
+        - your model class, following the model contract (see meanMLP), named by its class;
+        - a list of these, e.g. ["lite", MyNet]; a class named like a bundled model replaces
+          it, wherever it is in the list.
+    With `available`, the input names the data provides (e.g. ["fnc"]), a set keeps the models
+    these inputs can feed, and a model named on its own that they can't feed raises an error.
     """
+    def fed(model_cls):  # the data has every input it takes
+        return available is None or set(input_names(model_cls)) <= set(available)
+
     if models is builtins.all:  # all, without quotes
         models = "all"
-    names = MODEL_SETS.get(models, [models]) if isinstance(models, str) else list(models)
-    unknown = [name for name in names if name not in MODELS]
-    if unknown:
-        raise KeyError(f"no models named {unknown}; available: {list(MODELS)}")
-
-    # custom models: classes with the contract's forward and criterion
-    custom = custom_models if isinstance(custom_models, list) else [custom_models]
     selected = {}
-    for model_cls in filter(None, custom):
-        if not (isinstance(model_cls, type) and hasattr(model_cls, "forward")
-                and hasattr(model_cls, "criterion")):
-            raise TypeError(f"custom model {model_cls!r} needs to be a class with forward() "
-                            "and criterion(); see ml4fmri.models.meanMLP for the contract")
-        if model_cls.__name__ in names:
-            warnings.warn(f"custom model {model_cls.__name__} replaces the bundled one")
-        selected[model_cls.__name__] = model_cls
-    selected.update({name: MODELS[name] for name in names if name not in selected})
+    for item in models if isinstance(models, (list, tuple)) else [models]:
+        if isinstance(item, str):
+            names = MODEL_SETS.get(item, [item])
+            unknown = [name for name in names if name not in MODELS]
+            if unknown:
+                raise KeyError(f"no models named {unknown}; available: {list(MODELS)}")
+            if item in MODEL_SETS:  # a set keeps the models the inputs can feed
+                names = [name for name in names if fed(MODELS[name])]
+            for name in names:
+                selected.setdefault(name, MODELS[name])  # a class of that name stays
+
+        # your classes: the contract's forward and criterion
+        elif isinstance(item, type) and hasattr(item, "forward") and hasattr(item, "criterion"):
+            if item.__name__ in MODELS:
+                warnings.warn(f"custom model {item.__name__} replaces the bundled one")
+            selected[item.__name__] = item
+        else:
+            raise TypeError(f"custom model {item!r} needs to be a class with forward() and "
+                            "criterion(); see ml4fmri.models.meanMLP for the contract")
+
+    # models named on their own need inputs the data has
+    missing = {name: input_names(cls) for name, cls in selected.items() if not fed(cls)}
+    if missing:
+        raise ValueError(f"models {list(missing)} take inputs the data lacks: {missing}; "
+                         f"given: {sorted(available)}")
+    if not selected:
+        raise ValueError(f"none of the models {models!r} can run on the inputs "
+                         f"{sorted(available)}")
     return selected
 
 
