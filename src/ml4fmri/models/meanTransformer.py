@@ -51,7 +51,7 @@ class meanTransformer(nn.Module):
             input_size (int): Size of the vector at each time step in the input time series.
             output_size (int): Number of classes for classification.
             head_hidden_size (int, hyperparameter): Size of each attention head. Defaults to 20.
-            num_heads (int, hyperparameter): Number of attention heads. Defaults to 3.
+            num_heads (int, hyperparameter): Number of attention heads. Defaults to 4.
             num_layers (int, hyperparameter): Number of transformer encoder layers. Defaults to 2.
             dropout (float, hyperparameter): Dropout rate for classifier. Defaults to 0.3.
         """
@@ -104,7 +104,7 @@ class PositionalEncoding(nn.Module):
             * -(math.log(10000.0) / input_feature_size)
         )
         pe[:, 0::2] = torch.sin(position * div_term)
-        pe[:, 1::2] = torch.cos(position * div_term)
+        pe[:, 1::2] = torch.cos(position * div_term[: input_feature_size // 2])  # odd: one fewer
         # add a batch dimension: (1, max_seq_length, d_model); a transposed layout
         # here breaks DDP's buffer sync
         pe = pe.unsqueeze(0)

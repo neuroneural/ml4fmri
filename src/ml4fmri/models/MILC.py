@@ -52,10 +52,14 @@ class MILC(nn.Module):
         window_size: int = 20,
         window_shift: int = 10,
         lstm_input_size: int = 256,
-        lstm_hidden_size: int = 200,
+        lstm_hidden_size: int = 100,
         lstm_layers: int = 1,
         reg_param: float = 1e-5,
     ):
+        """
+        Initialize MILC; lstm_hidden_size is its LSTM's size in each of its two directions,
+        so the LSTM outputs twice that (the default 100 gives the original 200).
+        """
         super().__init__()
 
         self.reg_param = reg_param  # L1 weight on the LSTM and attention, see criterion
@@ -85,16 +89,17 @@ class MILC(nn.Module):
 
         self.encoder = NatureOneCNN(model_cfg)
         self.lstm = LSTM(model_cfg)
+        lstm_output_size = 2 * lstm_hidden_size  # its two directions, concatenated
         self.attn = nn.Sequential(
-            nn.Linear(2 * model_cfg.lstm.hidden_size, 128),
+            nn.Linear(2 * lstm_output_size, 128),  # a window's output beside the last one's
             nn.ReLU(),
             nn.Linear(128, 1),
         )
 
         self.decoder = nn.Sequential(
-            nn.Linear(model_cfg.lstm.hidden_size, model_cfg.lstm.hidden_size),
+            nn.Linear(lstm_output_size, lstm_output_size),
             nn.ReLU(),
-            nn.Linear(model_cfg.lstm.hidden_size, model_cfg.data_params.output_size),
+            nn.Linear(lstm_output_size, model_cfg.data_params.output_size),
         )
 
         self.init_weight()
@@ -172,7 +177,7 @@ class LSTM(nn.Module):
 
         self.lstm = nn.LSTM(
             input_size,
-            self.hidden_size // 2,
+            self.hidden_size,
             num_layers=n_layers,
             bidirectional=True,
             batch_first=True,

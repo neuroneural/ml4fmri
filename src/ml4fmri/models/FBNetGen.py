@@ -62,6 +62,10 @@ class FBNetGen(nn.Module):
             output_size (int): Number of classes for classification. \
                 Common to all models.
             The rest are FBNetGen hyperparameters; time_length is needed only by the "cnn" extractor.
+            The "gru" extractor reads the time series in windows of window_size time points,
+            dropping the last ones that don't fill a window.
+            sparsity_loss_weight weighs the mean absolute graph entry; the original code weighs
+            their sum (1e-4 x sum, about 18 x mean for 64 subjects and 53 regions).
         """
 
         super().__init__()
@@ -193,9 +197,11 @@ class GruKRegion(nn.Module):
         )
 
     def forward(self, raw):
-        b, k, _ = raw.shape
+        b, k, time_points = raw.shape
 
-        x = raw.reshape(b * k, -1, self.kernel_size)
+        # cut each series into windows, dropping the last time points that don't fill one
+        windowed = time_points - time_points % self.kernel_size
+        x = raw[:, :, :windowed].reshape(b * k, -1, self.kernel_size)
 
         x, _ = self.gru(x)
 
@@ -369,5 +375,4 @@ class Embed2GraphByLinear(nn.Module):
 
         x = torch.relu(x)
 
-        m = torch.reshape(x, (batch_sz, region_num, region_num, -1))
-        return m
+        return x.reshape(batch_sz, region_num, region_num)  # a graph, as the product one

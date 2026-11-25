@@ -61,10 +61,13 @@ class BrainNetCNN(nn.Module):
         out = F.leaky_relu(self.e2econv1(node_feature), negative_slope=0.33)
         out = F.leaky_relu(self.e2econv2(out), negative_slope=0.33)
         out = F.leaky_relu(self.E2N(out), negative_slope=0.33)
-        out = F.dropout(F.leaky_relu(self.N2G(out), negative_slope=0.33), p=0.5)
+        out = F.dropout(F.leaky_relu(self.N2G(out), negative_slope=0.33), p=0.5,
+                        training=self.training)  # F.dropout drops by default, in eval too
         out = out.view(out.size(0), -1)
-        out = F.dropout(F.leaky_relu(self.dense1(out), negative_slope=0.33), p=0.5)
-        out = F.dropout(F.leaky_relu(self.dense2(out), negative_slope=0.33), p=0.5)
+        out = F.dropout(F.leaky_relu(self.dense1(out), negative_slope=0.33), p=0.5,
+                        training=self.training)
+        out = F.dropout(F.leaky_relu(self.dense2(out), negative_slope=0.33), p=0.5,
+                        training=self.training)
         logits = F.leaky_relu(self.dense3(out), negative_slope=0.33)
 
         return {"logits": logits}
