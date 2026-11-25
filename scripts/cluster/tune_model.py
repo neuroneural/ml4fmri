@@ -8,6 +8,9 @@ scripts/cluster/tune_models.sh runs it on SLURM, one array task per model.
     - data: an .npz file with X, the time series (subjects, time points, regions), and y, the
       labels; each model's inputs are built from X (z-scored time series, or FNC);
     - search spaces: one per model, in tune_spaces.yaml beside this script.
+Each fit's best epoch is picked by validation cross-entropy, and settings are ranked by test
+cross-entropy: not by the model's own loss, whose extra terms (e.g. an L1 penalty) score better
+with smaller weights whatever the classification.
 Results go to a folder per model beside the data, e.g. assets/tune/ukb_sexes/meanMLP/: tune's
 files, with the best settings in best.json (see ml4fmri/tune.py).
 """
@@ -22,6 +25,8 @@ from omegaconf import OmegaConf
 from ml4fmri.cvbench import make_inputs
 from ml4fmri.data import ArrayDataset
 from ml4fmri.experiment import Experiment
+from ml4fmri.losses import cross_entropy
+from ml4fmri.metrics import Metric
 from ml4fmri.models import MODELS, input_names
 from ml4fmri.splits import make_splits
 from ml4fmri.tune import load_config, tune
@@ -41,28 +46,34 @@ def main():
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
                         help="config changes for every fit, e.g. experiment.epochs=100")
     parser.add_argument("--spaces", default=os.path.join(os.path.dirname(__file__),
-                                                         "tune_spaces.yaml"))
+                                                         "tune_spaces.yaml"),
+                        help="YAML file of search spaces, one per model")
     args = parser.parse_args()
 
     # the model's inputs, built from the time series, and the folds
     data = np.load(args.data)
-    X, y = data["X"], data["y"]
-    inputs = make_inputs(X, input_names(MODELS[args.model]))
-    dataset = ArrayDataset(make_splits(y, n_folds=args.folds), **inputs, label=y)
+    timeseries, labels = data["X"], data["y"]
+    inputs = make_inputs(timeseries, input_names(MODELS[args.model]))
+    dataset = ArrayDataset(make_splits(labels, n_folds=args.folds), **inputs, label=labels)
 
-    # the package defaults, scored with classification metrics, with the --set changes
+    # the experiment every trial starts from: the package defaults, classification metrics,
+    # plain cross-entropy as "ce" (the loss without a model's extra terms) and the --set changes
     experiment = Experiment({
-        "model": {"name": args.model,
-                  "params": {"input_size": X.shape[2], "output_size": len(np.unique(y))}},
+        "model": {"name": args.model, "params": {"input_size": timeseries.shape[2],
+                                                 "output_size": len(np.unique(labels))}},
         "experiment": {"metrics": ["classification"]},
-    }, dataset).replace(OmegaConf.from_dotlist(args.set))
+    }, dataset, metrics={"ce": Metric(per_batch_fn=cross_entropy)})
+    experiment = experiment.replace(OmegaConf.from_dotlist(args.set))
+
+    # the settings to search for this model, from tune_spaces.yaml
+    search_space = load_config(args.spaces)[args.model]
 
     # tune with one worker per GPU (or more), or in this process without GPUs
     devices = [gpu for gpu in range(torch.cuda.device_count()) for _ in range(args.workers_per_gpu)]
-    result = tune(experiment, load_config(args.spaces)[args.model], trials=args.trials,
-                  halving=args.halving or None, devices=devices or None,
+    tuning = tune(experiment, search_space, trials=args.trials, halving=args.halving or None,
+                  select=("valid_ce", "min"), devices=devices or None,  # ranks by test_ce
                   save_dir=os.path.join(os.path.dirname(args.data), args.model))
-    print(f"{args.model}, best: {result['best']}", flush=True)
+    print(f"{args.model}, best: {tuning['best']}", flush=True)
 
 
 if __name__ == "__main__":  # spawned workers import this file; only the main process runs it

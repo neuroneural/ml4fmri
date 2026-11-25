@@ -13,6 +13,7 @@ LR:  # scikit-learn's logistic regression on the FNC's lower triangle
 meanMLP:
   model.params.hidden_size: {type: int, range: [32, 512], scale: log}  # default 160
   model.params.dropout: {type: float, range: [0.1, 0.9], step: 0.05}   # default 0.49
+  model.params.num_layers: {type: int, range: [0, 4]}                  # default 0, hidden layers after the first
   optimizer.params.lr: {type: float, range: [1.0e-4, 1.0e-2], scale: log}  # default 5e-3
   optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0e-1], scale: log}
 
