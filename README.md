@@ -39,6 +39,10 @@ report.meta         # run configuration, seeds, environment, status
 
 # Inspect training curves
 report.plot_curves("loss")
+
+# Or pass model inputs by name, used as given, e.g. FNC matrices (SAMPLES, REGIONS, REGIONS):
+# the models that take FNC run (LR, BNT, BrainNetCNN)
+report = cvbench({"fnc": FNC}, LABELS)
 ```
 
 ## Results on disk
@@ -83,6 +87,7 @@ You can set `models` input in `cvbench` to:
 - **'fnc'** – run only FNC models; FNC data is derived from input time series  
 - **'<model_name>'** – run only the specified model (e.g. 'meanMLP'); see below for full model list  
 - **['<model_name_1>', '<model_name_2>']** – run only the listed models  
+- **your own model class**, alone or in a list, e.g. `['lite', MyNet]` – it follows the model contract in [meanMLP.py](https://github.com/neuroneural/meanMLP/blob/ml4fmri/src/ml4fmri/models/meanMLP.py); one named like a bundled model replaces it  
 
 ### Time Series Models
 

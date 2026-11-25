@@ -14,7 +14,8 @@ config = {
     "experiment": {"epochs": 100, "metrics": ["classification"], "logdir": "runs/meanMLP"},
 }
 experiment = Experiment(config, dataset)
-for split_idx, result in experiment.run(devices=[0, 1]):  # one worker per GPU
+results = experiment.run(devices=[0, 1])  # {split_idx: result}, one worker per GPU
+for split_idx, result in results.items():
     print(split_idx, result["tests"][0]["test_auc"])
 ```
 
@@ -23,10 +24,10 @@ for split_idx, result in experiment.run(devices=[0, 1]):  # one worker per GPU
 The Experiment reads data only through the dataset, so any source works:
 
 - `splits`: a list of `{part: spec}`, one per run, with parts `train`, `valid` and `test*`; a spec is whatever `loader_for` reads, e.g. sample indices or `("train", run)`;
-- `loader_for(spec, batch_size, shuffle, fields)`: a DataLoader of dict batches with those fields and `"index"`; if its dataset has `ids`, they name the samples in predictions.csv, else their positions do;
+- `loader_for(spec, batch_size, shuffle, fields)`: a DataLoader of dict batches with those fields (`data.inputs`, by default the model's `forward` arguments, and `data.targets`) and `"index"`; if its dataset has `ids`, they name the samples in predictions.csv, else their positions do;
 - `metrics` (optional): `{name: Metric}` that score every model on it.
 
-[`ArrayDataset`](../src/ml4fmri/data.py) holds arrays in memory. A database-backed dataset (e.g. MongoDB) can read its labels once and make its folds with `make_splits`; a generated one (e.g. satellite scenes) can give one split per run.
+[`ArrayDataset`](../src/ml4fmri/data.py) holds arrays in memory; `sample_ids=` (e.g. subject codes) names its samples in predictions.csv. A database-backed dataset (e.g. MongoDB) can read its labels once and make its folds with `make_splits`; a generated one (e.g. satellite scenes) can give one split per run.
 
 Subclassing [`Dataset`](../src/ml4fmri/data.py) is optional; it adds:
 
@@ -41,7 +42,7 @@ The dataset is passed in code. Every other input comes in code or by name in the
   - `dataset`: an object as above;
   - `model=`: a class, or `model.name` and `model.params`; each run builds a fresh model.
 - Optional, otherwise derived from the model, the dataset and `config.yaml`:
-  - `loss=`: a function of outputs and batch fields, or a class of such losses built per run, or `loss.name`; default: the model's `criterion`;
+  - `loss=`: a function of outputs and batch fields, or a class of such losses built per run, or `loss.name`, e.g. `balanced_cross_entropy`, or `cross_entropy` with `loss.params.weight` ([losses.py](../src/ml4fmri/losses.py)); default: the model's `criterion`;
   - `optimizer=`: a class, or `optimizer.name`; default: AdamW over the model's paper settings;
   - `scheduler=`: a function `(optimizer, total_steps, **params)` returning an LR scheduler stepped every batch, or `scheduler.name`; default: cosine;
   - `metrics=`: `{name: Metric}`, besides the `experiment.metrics` names.
@@ -61,7 +62,7 @@ In the figure, white boxes on the left are what you pass, teal boxes are methods
 | `train(split_idx)` | the fitted Trainer | the Trainer's files |
 | `test(split_idx, trainer=None)` | `{"tests", "predictions"}` | `tests.csv`, `predictions.csv` |
 | `fit(split_idx)` | `test()`'s result, plus history, n_params, minutes | all of the above |
-| `run(devices=None)` | `(split_idx, result)` pairs, as runs finish | each run's files |
+| `run(devices=None)` | `{split_idx: result}` | each run's files |
 
 They come in three layers:
 
@@ -97,10 +98,90 @@ best = tune(outer.replace(dataset=inner_data), space, trials=9)["best"]
 outer.replace(nested(best["params"])).fit(0)
 ```
 
+## On a SLURM cluster
+
+`experiment.target_splits` lets each job fit its share of the splits. The jobs write their run folders under one `experiment.logdir`, and `Report.from_runs` reads them back as one set of tables. [Hydra](https://hydra.cc) with its submitit launcher submits one SLURM job per fold, or per fold and setting, from the command line (`pip install hydra-core hydra-submitit-launcher`):
+
+- `conf/config.yaml`: the job's settings, with the Experiment's config under `ml4fmri`;
+- `conf/hydra/launcher/slurm.yaml`: what each job asks SLURM for;
+- `run.py`: builds the dataset and runs the Experiment on the job's fold.
+
+```yaml
+# conf/config.yaml
+defaults:
+  - override hydra/launcher: slurm   # conf/hydra/launcher/slurm.yaml
+  - _self_
+
+fold: 0                  # the split this job fits
+data: data/fmri.npz      # X: (samples, time, regions), y: labels
+ml4fmri:                 # the Experiment's config, merged over ml4fmri's config.yaml
+  model: {name: meanMLP, params: {input_size: 53, output_size: 2}}  # input_size: regions
+  experiment:
+    metrics: [classification]
+    target_splits: ["${fold}"]
+    logdir: runs/${ml4fmri.model.name}
+```
+
+```yaml
+# conf/hydra/launcher/slurm.yaml
+defaults:
+  - submitit_slurm
+
+partition: gpu           # your cluster's GPU partition
+gpus_per_node: 1         # per job: one GPU, and its share of the node's cores and memory
+cpus_per_task: 8
+mem_gb: 64
+timeout_min: 600
+array_parallelism: 16    # jobs running at once
+```
+
+```python
+# run.py
+import hydra
+import numpy as np
+from omegaconf import OmegaConf
+
+from ml4fmri.data import ArrayDataset
+from ml4fmri.experiment import Experiment
+from ml4fmri.splits import make_splits
+
+
+@hydra.main(config_path="conf", config_name="config", version_base=None)
+def main(cfg):
+    data = np.load(cfg.data)
+    splits = make_splits(data["y"], n_folds=10)  # seeded: the same folds in every job
+    dataset = ArrayDataset(splits, timeseries=data["X"], label=data["y"])
+    config = OmegaConf.to_container(cfg.ml4fmri, resolve=True)  # resolves ${fold}
+    Experiment(config, dataset).run()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Launch the jobs, then read the results:
+
+```bash
+python run.py -m fold='range(10)'                                  # 10 jobs, one per fold
+python run.py -m fold='range(10)' ml4fmri.model.name=meanMLP,LSTM  # 20 jobs: models × folds
+python run.py -m fold='range(2)' hydra/launcher=basic              # a quick check, on this machine
+```
+
+```python
+from ml4fmri import Report
+
+report = Report.from_runs("runs", levels=["model"])  # runs/<model>/split_NN/
+```
+
+- Every job makes the same folds, as `make_splits` is seeded.
+- `resolve=True` turns `${fold}` into the job's fold before the Experiment merges the config over its defaults.
+- A key that `conf/config.yaml` doesn't list takes a `+` on the command line, e.g. `+ml4fmri.experiment.epochs=50`.
+- Without Hydra, a plain sbatch array works too: set `target_splits` to `[int(os.environ["SLURM_ARRAY_TASK_ID"])]`.
+
 ## Notes
 
 - A loss or model with `set_epoch(epoch)` gets each epoch before it trains, e.g. a curriculum of loss weights; a reloaded `test(k)` scores with the loss as built.
 - `experiment.predictions_csv` lists the values written per test sample to predictions.csv; `[]` writes no file (e.g. per-pixel outputs).
 - Without `experiment.logdir`, `fit(k)` works in a temporary folder; `keep_checkpoints: false` deletes the weights after testing, so `test(k)` can't reload them.
-- Scikit-learn-style models (e.g. LR) don't train with the Trainer: `sklearn_fit.fit_sklearn(experiment, k)` fits them, as cvbench does.
+- Scikit-learn-style models (e.g. LR, no `forward`) skip the Trainer: `fit(k)` and `run()` hand them to `sklearn_fit.fit_sklearn`, which fits once on the train part (read into memory) and scores every part batch by batch; `train(k)` and `test(k)` alone are for torch models.
 - Scripts that call `run(devices=...)` need the `if __name__ == "__main__":` guard, as worker processes import the script.
