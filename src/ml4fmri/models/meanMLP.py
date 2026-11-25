@@ -49,15 +49,28 @@ class meanMLP(nn.Module):
             output_size: int,
             hidden_size: int = 160,
             dropout: float = 0.49,
+            num_layers: int = 0,
     ):
+        """
+        Build the MLP: a hidden layer of hidden_size, then num_layers more of the same layer,
+        each added to its input (none by default, as in the paper), then the output layer.
+        The paper code's extra layers added their input before the ReLU and dropout.
+        """
         super().__init__()
-        self.mlp = nn.Sequential(
+        layers = [
             nn.Linear(input_size, hidden_size),
             nn.LayerNorm(hidden_size),
             nn.ReLU(),
             nn.Dropout(p=dropout),
-            nn.Linear(hidden_size, output_size),
-        )
+        ]
+        for _ in range(num_layers):  # more of the same layer, each added to its input
+            layers.append(Residual(
+                nn.Linear(hidden_size, hidden_size),
+                nn.LayerNorm(hidden_size),
+                nn.ReLU(),
+                nn.Dropout(p=dropout),
+            ))
+        self.mlp = nn.Sequential(*layers, nn.Linear(hidden_size, output_size))
 
     def forward(self, timeseries: torch.Tensor):
         return {"logits": self.mlp(timeseries).mean(1)}
@@ -65,3 +78,14 @@ class meanMLP(nn.Module):
     def criterion(self, logits, label):
         """Compute cross-entropy on the logits."""
         return cross_entropy(logits, label)
+
+
+class Residual(nn.Module):
+    """Layers whose output is added to their input (a skip connection)."""
+
+    def __init__(self, *layers):
+        super().__init__()
+        self.layers = nn.Sequential(*layers)
+
+    def forward(self, x):
+        return x + self.layers(x)
