@@ -13,9 +13,10 @@ A `when` param is sampled only under its condition, which must come earlier in t
 
 The folds are the splits of the experiment's dataset, e.g. inner folds within an outer
 fold's train and valid parts for nested CV (splits.make_splits(within=...)).
-A config's score on a fold is its test-part score at the best valid epoch of `select`,
-e.g. test_auc for ("valid_auc", "max"). Successive halving scores every config on one
-fold, keeps the best 1/halving for more folds, and so on until all folds.
+A config's score on a fold is its `objective`, a test-part score, at the best valid epoch of
+`select`; by default, select's test counterpart, e.g. test_auc for ("valid_auc", "max").
+Successive halving scores every config on one fold, keeps the best 1/halving for more
+folds, and so on until all folds. A fit that fails, e.g. out of GPU memory, scores NaN.
 
 Results in save_dir:
     tune_meta.json             # settings, space, seed, the experiment's config
@@ -29,6 +30,7 @@ Results in save_dir:
 import json
 import math
 import os
+import warnings
 from datetime import datetime
 from importlib.metadata import version
 
@@ -40,7 +42,7 @@ from scipy.stats import qmc
 
 from .utils import nested, run_jobs
 
-FIT_COLUMNS = ["score", "epoch", "epochs_run", "n_params", "minutes"]
+FIT_COLUMNS = ["score", "epoch", "epochs_run", "n_params", "minutes", "error"]
 
 
 def load_config(path):
@@ -52,9 +54,10 @@ def load_config(path):
 def tune(
     experiment,
     space,
-    trials=27,
+    trials=32,
     halving=3,
     select=("valid_loss", "min"),
+    objective=None,
     sampler="sobol",
     seed=42,
     devices=None,
@@ -66,16 +69,17 @@ def tune(
         - experiment: the Experiment to tune, e.g. on inner folds within an outer fold's
           train and valid parts, for nested cross-validation; trials vary it by replace().
         - space: {dotted config key: spec}, as in the module docstring.
-        - trials: the configs to sample; Sobol and random drop duplicates.
+        - trials: the configs to sample; Sobol and random drop duplicates, and a power of 2
+          keeps Sobol's points balanced.
         - halving: the halving factor over folds; None fits every trial on every fold.
-        - select: (valid column, "min" or "max") picking each fit's best epoch; its test
-          counterpart scores the config, e.g. test_auc for ("valid_auc", "max").
+        - select: (valid column, "min" or "max") picking each fit's best epoch.
+        - objective: (test column, "min" or "max") scoring the configs at those epochs;
+          default: select's test counterpart, e.g. ("test_auc", "max") for ("valid_auc", "max").
         - sampler: "sobol", "random" or "optuna"; seed seeds it.
         - devices: GPU ids, one worker per GPU; None fits one by one in this process.
     """
     space = {name: _parse(name, spec) for name, spec in space.items()}
-    metric, mode = select
-    objective = "test_" + metric.split("_", 1)[1]
+    objective, mode = objective or ("test_" + select[0].split("_", 1)[1], select[1])
     sign = 1 if mode == "min" else -1
     folds = len(experiment.dataset.splits)
     budgets = _budgets(folds, halving)
@@ -113,6 +117,8 @@ def tune(
 
     def evaluate(jobs):
         for (trial, fold, params), result in run_jobs(_tune_job, jobs, shared, devices):
+            if "error" in result:
+                warnings.warn(f"trial {trial} failed on fold {fold}: {result['error']}")
             rows.append({"trial": trial, "fold": fold, **params, **result})
             pd.DataFrame(rows).to_csv(os.path.join(out_dir, "tuning_folds.csv"), index=False)
 
@@ -140,18 +146,22 @@ def tune(
     table = _summarize(pd.DataFrame(rows), sign)
     table.to_csv(os.path.join(out_dir, "tuning_log.csv"), index=False)
     complete = table[table["folds"] == folds]
+    if complete["mean"].isna().all():
+        raise RuntimeError(f"every config failed; see the errors in {out_dir}/tuning_folds.csv")
     best = complete.iloc[0]
     se = best["se"] if pd.notna(best["se"]) else 0.0
 
     # 1-SE pick: the smallest model within one standard error of the best
     near = complete[sign * complete["mean"] <= sign * best["mean"] + se]
     one_se = near.sort_values(["n_params", "rank"]).iloc[0]
-    params = [c for c in table.columns if c in space]
+
+    # each trial's params as sampled: a table row would turn ints into floats
+    sampled = {row["trial"]: {k: row[k] for k in space if k in row} for row in rows}
 
     def pick(row):
         return {
             "trial": int(row["trial"]),
-            "params": {k: _plain(row[k]) for k in params if _active(space[k], row)},
+            "params": sampled[int(row["trial"])],
             **{k: _plain(row[k]) for k in ("mean", "sd", "se", "folds", "n_params")},
         }
 
@@ -175,7 +185,13 @@ def _tune_job(job, experiment, objective, out_dir):
     """Fit one trial's config on one fold; module-level so worker processes can run it."""
     trial, fold, params = job
     logdir = os.path.join(out_dir, "trials", f"{trial:03d}")  # its runs go in split_NN
-    result = experiment.replace(nested({**params, "experiment.logdir": logdir})).fit(fold)
+    trial_experiment = experiment.replace(nested({**params, "experiment.logdir": logdir}))
+
+    # a fit that fails, e.g. out of GPU memory, scores NaN, so the search goes on
+    try:
+        result = trial_experiment.fit(fold)
+    except Exception as error:
+        return {"score": np.nan, "error": f"{type(error).__name__}: {error}"}
 
     # no test row when the valid metric was never finite
     test = result["tests"][0] if result["tests"] else {}
