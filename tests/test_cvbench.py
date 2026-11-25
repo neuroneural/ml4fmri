@@ -9,7 +9,7 @@ from omegaconf import OmegaConf
 from omegaconf.errors import ConfigKeyError
 from sklearn.metrics import confusion_matrix, roc_auc_score
 
-from ml4fmri.cvbench import cvbench
+from ml4fmri.cvbench import cvbench, make_inputs
 from ml4fmri.splits import make_splits
 
 FAST = {"experiment.epochs": 2, "experiment.patience": 2}
@@ -173,6 +173,21 @@ def test_parallel_workers_match_sequential(toy_data, tmp_path):
     par = cvbench(X, y, devices=[0, 1], save_dir=tmp_path / "par", **kwargs).tests
     cols = ["model", "fold", "selection", "test_loss", "test_auc"]
     pd.testing.assert_frame_equal(seq[cols], par[cols])
+
+
+def test_named_inputs_pick_the_models(toy_data):
+    """Inputs by name are used as given; the default models are those they can feed."""
+    X, y = toy_data
+    fnc = make_inputs(X, ["fnc"])["fnc"]
+    report = cvbench({"fnc": fnc}, y, models="fnc", n_folds=2, params=FAST, save_dir=False)
+    assert sorted(report.tests["model"].unique()) == ["BNT", "BrainNetCNN", "LR"]  # no FBNetGen
+    report = cvbench({"timeseries": X}, y, models="lite", n_folds=2, params=FAST, save_dir=False)
+    assert sorted(report.tests["model"].unique()) == ["MILC", "meanMLP"]
+
+    with pytest.raises(ValueError, match="take inputs the data lacks"):
+        cvbench({"fnc": fnc}, y, models=["LSTM"], save_dir=False)
+    with pytest.raises(ValueError, match="looks like FNC matrices"):
+        cvbench(fnc, y, models="LR", save_dir=False)
 
 
 def test_cvbench_takes_ready_splits(toy_data):

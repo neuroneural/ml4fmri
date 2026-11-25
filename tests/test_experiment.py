@@ -39,7 +39,7 @@ def test_fit_is_train_then_test_and_test_reloads_the_run(toy_data, tmp_path):
         pd.testing.assert_frame_equal(result["predictions"], fitted["predictions"])
 
     written = pd.read_csv(tmp_path / "split_00" / "predictions.csv")
-    assert list(written.columns[:3]) == ["selection", "part", "sample_index"]
+    assert list(written.columns[:3]) == ["selection", "part", "sample_id"]
     assert len(written) == len(exp.dataset.splits[0]["test"])
 
     # a trainer tests only the split it ran
@@ -96,7 +96,7 @@ def test_scikit_learn_models_go_through_fit(toy_data, tmp_path):
     # the batches add up: the test AUC from the predictions table, valid scores for tune
     test, table = results[0]["tests"][0], results[0]["predictions"]
     assert test["epochs_run"] == 1 and "valid_loss" in test
-    assert sorted(table["sample_index"]) == sorted(dataset.splits[0]["test"])
+    assert sorted(table["sample_id"]) == sorted(dataset.splits[0]["test"])
     margin = table["logits_1"] - table["logits_0"]
     assert roc_auc_score(table["label"], margin) == pytest.approx(test["test_auc"])
 
@@ -251,7 +251,7 @@ def test_a_dataset_with_splits_of_its_own():
     assert exp.dataset.splits[1]["train"] == ("train", 1)
     result = exp.fit(1)
     assert {"test_loss", "test_extra_loss"} <= set(result["tests"][0])
-    tested = result["predictions"].query("part == 'test'")["sample_index"]
+    tested = result["predictions"].query("part == 'test'")["sample_id"]
     assert sorted(tested) == list(range(24))  # no ids: positions in the part
 
     # a copy keeps the dataset

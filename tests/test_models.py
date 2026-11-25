@@ -91,14 +91,24 @@ def test_model_sets_and_selection():
     assert list(select_models("lite")) == MODEL_SETS["lite"]
     assert list(select_models(all)) == MODEL_SETS["all"]  # all, without quotes
 
-    # custom models come first, and replace a bundled one of the same name
+    # a class goes in the list too, and replaces a bundled one of the same name
     class meanMLP(MODELS["meanMLP"]):
         pass
 
+    for models in (["LR", "meanMLP", meanMLP], [meanMLP, "LR", "meanMLP"]):
+        with pytest.warns(UserWarning, match="replaces the bundled one"):
+            selected = select_models(models)
+        assert set(selected) == {"LR", "meanMLP"} and selected["meanMLP"] is meanMLP
     with pytest.warns(UserWarning, match="replaces the bundled one"):
-        selected = select_models(["LR", "meanMLP"], custom_models=meanMLP)
-    assert list(selected) == ["meanMLP", "LR"] and selected["meanMLP"] is meanMLP
+        assert list(select_models(["lite", meanMLP])) == MODEL_SETS["lite"]  # in place
     with pytest.raises(KeyError, match="no models named"):
         select_models(["meanMLP", "nope"])
     with pytest.raises(TypeError, match="needs to be a class with forward"):
-        select_models("lite", custom_models=object)
+        select_models(["lite", object])
+
+    # with the inputs the data has: a set keeps the models they feed; a named model needs them
+    assert list(select_models("fnc", available=["fnc"])) == ["LR", "BNT", "BrainNetCNN"]
+    with pytest.raises(ValueError, match="take inputs the data lacks"):
+        select_models(["LR", "LSTM"], available=["fnc"])
+    with pytest.raises(ValueError, match="can run on the inputs"):
+        select_models("ts", available=["fnc"])

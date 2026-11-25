@@ -59,3 +59,8 @@ def test_datasets_copy_and_report_their_splits():
     assert len(copy.splits) == 2 and len(dataset.splits) == 3 and copy.arrays is dataset.arrays
     with pytest.raises(ValueError, match="distinct sample indices"):
         dataset.with_splits([{"train": [0, 1], "valid": [1], "test": [2]}])
+
+    # its sample ids name the samples its loaders yield
+    named = ArrayDataset(make_splits(labels, n_folds=3), sample_ids=[f"s{i}" for i in range(30)],
+                         label=labels)
+    assert list(named.loader_for([4, 2], batch_size=2).dataset.ids) == ["s4", "s2"]
