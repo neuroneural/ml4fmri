@@ -1,5 +1,9 @@
-"""Trainer with named batches: Metric modes, loss terms as metrics, predict, evaluate, names."""
+"""
+Trainer with named batches: Metric modes, loss terms as metrics, predict, evaluate, names,
+resume.
+"""
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from omegaconf import OmegaConf
@@ -8,6 +12,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from ml4fmri.data import make_loader
 from ml4fmri.metrics import Metric
+from ml4fmri.schedulers import cosine
 from ml4fmri.trainer import Trainer
 
 
@@ -42,7 +47,7 @@ class Linear(torch.nn.Linear):
         return {"logits": super().forward(x)}
 
 
-def setup(tmp_path, model=None, lr=0.05, **kwargs):
+def setup(tmp_path, model=None, lr=0.05, shuffle=True, **kwargs):
     """A Trainer on a toy task, and its validation loader."""
     rng = np.random.default_rng(0)
     x = rng.normal(size=(30, 4)).astype("float32")
@@ -52,7 +57,7 @@ def setup(tmp_path, model=None, lr=0.05, **kwargs):
     model = model or Linear(4, 2)
     kwargs = {"loss": ce, "epochs": 2, **kwargs}
     trainer = Trainer(
-        model, make_loader(fields, batch_size=7, shuffle=True), valid,
+        model, make_loader(fields, batch_size=7, shuffle=shuffle), valid,
         optimizer=torch.optim.Adam(model.parameters(), lr=lr),
         logdir=str(tmp_path), verbose=False, **kwargs,
     )
@@ -90,6 +95,35 @@ def test_patience_stops_early(tmp_path):
     """No improvement for `patience` epochs stops a run; with lr 0, none after epoch 0."""
     trainer = setup(tmp_path, lr=0.0, epochs=5, patience=1)[0]
     assert trainer.fit()["stopped_early"] and len(trainer.history) == 2
+
+
+def test_resume_continues_an_interrupted_run(tmp_path):
+    """A run interrupted after epoch 1 resumes from last.pt and ends as an uninterrupted one."""
+    def stop_at_epoch_2(epoch):  # a model's set_epoch, interrupting the run
+        if epoch == 2:
+            raise RuntimeError("interrupted")
+
+    # an uninterrupted run, and one interrupted before epoch 2 (unshuffled, so they can agree)
+    settings = {"epochs": 4, "shuffle": False, "scheduler_fn": cosine}
+    full = setup(tmp_path / "full", **settings)[0]
+    full.fit()
+    interrupted = setup(tmp_path / "run", **settings)[0]
+    interrupted.model.set_epoch = stop_at_epoch_2
+    with pytest.raises(RuntimeError, match="interrupted"):
+        interrupted.fit()
+    interrupted.writer.wait()  # last.pt is written in the background
+
+    # resume it: another schedule is refused, the same one ends as the full run
+    with pytest.raises(ValueError, match="schedule"):
+        setup(tmp_path / "run", **{**settings, "epochs": 5})[0].fit(resume=True)
+    resumed = setup(tmp_path / "run", **settings)[0]
+    resumed.fit(resume=True)
+    columns = ["epoch", "lr", "train_loss", "valid_loss"]
+    assert [[row[c] for c in columns] for row in resumed.history] == \
+        [[row[c] for c in columns] for row in full.history]
+    assert pd.read_csv(tmp_path / "run" / "epochs.csv")["epoch"].tolist() == [0, 1, 2, 3]
+    assert "resumed" in (tmp_path / "run" / "log.txt").read_text()
+    assert not (tmp_path / "run" / "checkpoints" / "last.pt").exists()
 
 
 def test_loader_ids():

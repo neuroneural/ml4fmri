@@ -77,6 +77,19 @@ def test_tune_end_to_end(toy_data, tmp_path):
         assert (tmp_path / name).exists()
 
 
+def test_failed_fits_rank_last_and_params_keep_their_types(toy_data, tmp_path):
+    """A fit that fails (dropout above 1) scores NaN; best.json keeps ints as ints."""
+    space = {"model.params.hidden_size": SPACE["model.params.hidden_size"],
+             "model.params.dropout": {"type": "float", "range": [0.0, 2.0], "step": 0.5}}
+    with pytest.warns(UserWarning, match="failed on fold"):
+        res = tune(experiment(toy_data), space, trials=8, halving=None,
+                   objective=("test_auc", "max"), save_dir=tmp_path)
+    failed = res["folds"]["error"].notna()
+    assert failed.any() and res["folds"].loc[failed, "score"].isna().all()
+    assert res["objective"] == "test_auc" and res["best"]["params"]["model.params.dropout"] <= 1
+    assert isinstance(res["best"]["params"]["model.params.hidden_size"], int)
+
+
 def test_tune_on_inner_folds(toy_data, tmp_path):
     """Nested CV: tune on folds within an outer fold's train and valid parts."""
     _, y = toy_data

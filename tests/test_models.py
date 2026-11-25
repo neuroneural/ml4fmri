@@ -40,7 +40,6 @@ def test_module_contract(name):
 @pytest.mark.parametrize("name", TORCH_MODELS)
 def test_one_epoch_with_trainer(name, toy_data, dims, tmp_path):
     X, y = toy_data
-    X = X[:, : X.shape[1] // 4 * 4]  # FBNetGen needs time divisible by its window_size (4)
     D, C = dims
     cls = MODELS[name]
     fields = {**make_inputs(X, input_names(cls)), "label": y}
@@ -68,6 +67,35 @@ def test_one_epoch_with_trainer(name, toy_data, dims, tmp_path):
     assert 0 <= scores["auc"] <= 1
     assert values["logits"].shape == (len(y), C)
     assert np.array_equal(values["index"], np.arange(len(y))) and np.array_equal(values["label"], y)
+
+
+def test_fbnetgen_takes_any_window_and_graph(toy_data, dims):
+    """FBNetGen drops the time points that don't fill a window; both graph kinds run."""
+    X, y = toy_data  # 30 time points
+    D, C = dims
+    inputs = {name: torch.as_tensor(value)
+              for name, value in make_inputs(X, ["timeseries", "fnc"]).items()}
+    for window_size, graph_generation in ((7, "linear"), (8, "product")):
+        model = MODELS["FBNetGen"](D, C, window_size=window_size, graph_generation=graph_generation)
+        outputs = model(**inputs)
+        assert outputs["logits"].shape == (len(y), C) and outputs["graph"].shape == (len(y), D, D)
+
+
+def test_models_take_odd_sizes(toy_data, dims):
+    """Odd widths in the Transformers' positional encoding."""
+    X, y = toy_data
+    D, C = dims
+    timeseries = torch.as_tensor(make_inputs(X, ["timeseries"])["timeseries"])
+    for model in (MODELS["Transformer"](D, C, head_hidden_size=7, num_heads=3),
+                  MODELS["meanTransformer"](D, C, head_hidden_size=7, num_heads=3)):
+        assert model(timeseries)["logits"].shape == (len(y), C)
+
+
+def test_brainnetcnn_drops_out_only_in_training(toy_data, dims):
+    X, _ = toy_data
+    fnc = torch.as_tensor(make_inputs(X, ["fnc"])["fnc"])
+    model = MODELS["BrainNetCNN"](*dims).eval()
+    assert torch.equal(model(fnc)["logits"], model(fnc)["logits"])
 
 
 def test_lr(toy_data, dims):
