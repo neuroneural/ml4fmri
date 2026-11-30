@@ -16,7 +16,8 @@
 #SBATCH --output=scripts/cluster/logs/%x_%A_%a.out
 #SBATCH -A psy53c17
 
-# Before the first run, make the UKB tuning subset once; subjects.csv logs who is in it:
+# Before the first run, split the UKB experiment set once into tuning.npz and remaining.npz;
+# tuning_subjects.csv and remaining_subjects.csv log who is in each:
 #   sbatch -p qTRD -A psy53c17 -c 2 --mem=48g -t 01:00:00 -D . -J ukb_subset \
 #       -o scripts/cluster/logs/%x_%j.out --wrap \
 #       "/data/users2/ppopov1/miniconda/envs/ml4fmri/bin/python scripts/cluster/ukb_tuning_subset.py"
@@ -38,13 +39,16 @@ MODELS=(LR meanMLP MILC Transformer meanTransformer BNT BrainNetCNN LSTM meanLST
 MODEL=${MODELS[$SLURM_ARRAY_TASK_ID]}
 echo "Model: $MODEL" >&2
 
+# extra arguments go to tune_model.py, e.g. `sbatch scripts/cluster/tune_models.sh --skip-tuning`;
 # --workers-per-gpu 2 if check_gpus.sh shows that two workers per GPU run faster;
 # --set experiment.epochs=100 halves the time per fit
 python scripts/cluster/tune_model.py \
-    --data assets/tune/ukb_sexes/subset.npz \
     --model "$MODEL" \
+    --tuning-data assets/tune/ukb_sexes/tuning.npz \
+    --cv-data assets/tune/ukb_sexes/remaining.npz \
     --trials 32 \
     --halving 3 \
-    --workers-per-gpu 1
+    --workers-per-gpu 1 \
+    "$@"
 
 echo "Job $SLURM_JOB_ID completed"
