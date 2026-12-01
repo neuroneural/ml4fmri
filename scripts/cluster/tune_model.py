@@ -1,8 +1,8 @@
 """
 Test tuning on one model, in two steps:
     1. tune its settings on the cross-validation folds of a dataset, e.g. a UKB subset;
-    2. cross-validate the tuned and the default settings on other subjects (--cv-data), to see
-       whether tuning helps on subjects it never saw.
+    2. cross-validate the tuned and the default settings (or one, --cv-settings) on other
+       subjects (--cv-data), to see whether tuning helps on subjects it never saw.
 
     python scripts/cluster/tune_model.py --model meanMLP \
         --tuning-data assets/tune/ukb_sexes/tuning.npz --cv-data assets/tune/ukb_sexes/remaining.npz
@@ -63,13 +63,15 @@ def main():
         best_params = tuning["best"]["params"]
     print(f"{args.model}, best settings: {best_params}", flush=True)
 
-    # 2. cross-validate the tuned and the default settings on the other subjects
+    # 2. cross-validate the chosen settings (--cv-settings) on the other subjects
     if args.cv_data:
         experiment = make_experiment(args.model, args.cv_data, args.folds, args.set)
         cv_dir = os.path.splitext(args.cv_data)[0] + "_cv"  # e.g. remaining_cv for remaining.npz
-        for settings, params in {"tuned": best_params, "default": {}}.items():
+        params_by_settings = {"tuned": best_params, "default": {}}
+        for settings in args.cv_settings:
             logdir = os.path.join(cv_dir, settings, args.model)
-            cv_experiment = experiment.replace(nested({**params, "experiment.logdir": logdir}))
+            params = {**params_by_settings[settings], "experiment.logdir": logdir}
+            cv_experiment = experiment.replace(nested(params))
             results = cv_experiment.run(devices)
             tests = pd.DataFrame([row for result in results.values() for row in result["tests"]])
             scores = tests[["test_auc", "test_ce"]].agg(["mean", "std"]).round(3)
@@ -103,6 +105,8 @@ def parse_arguments():
                         help=".npz file with X and y to tune on; its folder gets the results")
     parser.add_argument("--cv-data", help=".npz file with X and y of other subjects, to "
                                           "cross-validate the tuned and the default settings on")
+    parser.add_argument("--cv-settings", nargs="+", choices=["tuned", "default"],
+                        default=["tuned", "default"], help="the settings to cross-validate")
     parser.add_argument("--skip-tuning", action="store_true",
                         help="read the best settings of an earlier tuning on --tuning-data")
     parser.add_argument("--folds", type=int, default=5,

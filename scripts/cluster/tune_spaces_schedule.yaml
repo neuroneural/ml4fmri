@@ -1,0 +1,133 @@
+# Search spaces for a second tuning round, from the first round's best settings
+# (assets/tune/ukb_sexes/<model>/best.json): does a schedule whose models peak later tune better?
+#   - fixed: each model's best architecture, dropout and loss weights, as one-value choices;
+#   - learning rate: centered on the rate that reaches the first round's summed learning rate
+#     at its best epoch (of 200) by epoch 80 of 100, from 5x below to 5x above, always
+#     including the first round's rate (in each model's comment);
+#   - weight decay, warmup (a share of the run) and the ending learning rate (min_factor,
+#     a fraction of the starting one): the same ranges for every model.
+# Run tune_model.py with --spaces <this file> --trials 16 --set experiment.epochs=100; LR has
+# no learning rate schedule, so it isn't here.
+
+meanMLP:  # first round: learning rate 0.0014, best epoch 110
+  optimizer.params.lr: {type: float, range: [4.9e-04, 1.3e-02], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.hidden_size: {type: choice, values: [210]}
+  model.params.dropout: {type: choice, values: [0.25]}
+  model.params.num_layers: {type: choice, values: [0]}
+
+LSTM:  # first round: learning rate 1.9e-05, best epoch 74
+  optimizer.params.lr: {type: float, range: [5.2e-06, 1.4e-04], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.hidden_size: {type: choice, values: [199]}
+  model.params.num_layers: {type: choice, values: [3]}
+  model.params.bidirectional: {type: choice, values: [false]}
+  model.params.dropout: {type: choice, values: [0.35]}
+
+meanLSTM:  # first round: learning rate 0.00018, best epoch 37
+  optimizer.params.lr: {type: float, range: [2.6e-05, 6.7e-04], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.hidden_size: {type: choice, values: [255]}
+  model.params.num_layers: {type: choice, values: [1]}
+  model.params.bidirectional: {type: choice, values: [true]}
+  model.params.dropout: {type: choice, values: [0.25]}
+
+Transformer:  # first round: learning rate 2.7e-05, best epoch 15
+  optimizer.params.lr: {type: float, range: [1.6e-06, 4.2e-05], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.head_hidden_size: {type: choice, values: [84]}
+  model.params.num_heads: {type: choice, values: [4]}
+  model.params.num_layers: {type: choice, values: [3]}
+  model.params.dropout: {type: choice, values: [0.35]}
+
+meanTransformer:  # first round: learning rate 2.7e-05, best epoch 18
+  optimizer.params.lr: {type: float, range: [1.9e-06, 5.0e-05], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.head_hidden_size: {type: choice, values: [84]}
+  model.params.num_heads: {type: choice, values: [4]}
+  model.params.num_layers: {type: choice, values: [3]}
+  model.params.dropout: {type: choice, values: [0.35]}
+
+MILC:  # first round: learning rate 0.00068, best epoch 12
+  optimizer.params.lr: {type: float, range: [3.2e-05, 8.3e-04], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.window_size: {type: choice, values: [20]}
+  model.params.window_shift: {type: choice, values: [10]}
+  model.params.lstm_hidden_size: {type: choice, values: [119]}
+  model.params.reg_param: {type: choice, values: [0.0005607]}
+
+DICE:  # first round: learning rate 0.00011, best epoch 13
+  optimizer.params.lr: {type: float, range: [5.9e-06, 1.5e-04], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.lstm_hidden_size: {type: choice, values: [48]}
+  model.params.lstm_num_layers: {type: choice, values: [1]}
+  model.params.lstm_bidirectional: {type: choice, values: [false]}
+  model.params.clf_hidden_size: {type: choice, values: [121]}
+  model.params.clf_num_layers: {type: choice, values: [0]}
+  model.params.att_heads: {type: choice, values: [1]}
+  model.params.att_head_size: {type: choice, values: [37]}
+  model.params.att_dropout: {type: choice, values: [0.7]}
+  model.params.reg_param: {type: choice, values: [1.867e-06]}
+
+Glacier:  # first round: learning rate 3.6e-05, best epoch 91
+  optimizer.params.lr: {type: float, range: [1.1e-05, 2.9e-04], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.embedding_size: {type: choice, values: [16]}
+  model.params.n_heads_temporal: {type: choice, values: [2]}
+  model.params.n_heads: {type: choice, values: [1]}
+  model.params.transformer_ff: {type: choice, values: [114]}
+  model.params.transformer_dropout: {type: choice, values: [0.05]}
+  model.params.reg_param: {type: choice, values: [7.945e-06]}
+
+BolT:  # first round: learning rate 0.00011, best epoch 142
+  optimizer.params.lr: {type: float, range: [4.1e-05, 1.1e-03], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.num_layers: {type: choice, values: [2]}
+  model.params.num_heads: {type: choice, values: [36]}
+  model.params.window_size: {type: choice, values: [20]}
+  model.params.drop: {type: choice, values: [0.35]}
+  model.params.lambda_cons: {type: choice, values: [4.753]}
+
+BNT:  # first round: learning rate 4.6e-05, best epoch 10
+  optimizer.params.lr: {type: float, range: [1.8e-06, 4.7e-05], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.pooled_nodes: {type: choice, values: [7]}
+  model.params.hidden_size: {type: choice, values: [569]}
+  model.params.n_heads: {type: choice, values: [2]}
+
+FBNetGen:  # first round: learning rate 5.8e-05, best epoch 15
+  optimizer.params.lr: {type: float, range: [3.5e-06, 8.8e-05], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.window_size: {type: choice, values: [11]}
+  model.params.embedding_size: {type: choice, values: [22]}
+  model.params.num_gru_layers: {type: choice, values: [4]}
+  model.params.graph_generation: {type: choice, values: ["product"]}
+  model.params.sparsity_loss_weight: {type: choice, values: [71.57]}
+
+BrainNetCNN:  # first round: learning rate 0.0005, best epoch 7
+  optimizer.params.lr: {type: float, range: [1.4e-05, 5.1e-04], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
