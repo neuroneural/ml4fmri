@@ -1,0 +1,57 @@
+# Search spaces for a third tuning round: faster settings for the models whose training time
+# depends most on their settings (Transformer, meanTransformer, LSTM, meanLSTM, BolT).
+#   - fixed: the fastest first-round trial whose test cross-entropy is within one paired standard
+#     error of the winner's (folds 0-2 of assets/tune/ukb_sexes/<model>/tuning_folds.csv);
+#   - searched: as in tune_spaces_schedule.yaml, from that trial's learning rate and best epoch.
+# Run tune_model.py with --spaces <this file> --trials 16 --cv-settings tuned --set experiment.epochs=100.
+
+Transformer:  # first-round trial 26: learning rate 8.9e-05, best epoch 23; 559k parameters, 5.8x faster
+  optimizer.params.lr: {type: float, range: [8.2e-06, 2.0e-04], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.head_hidden_size: {type: choice, values: [40]}
+  model.params.num_heads: {type: choice, values: [3]}
+  model.params.num_layers: {type: choice, values: [1]}
+  model.params.dropout: {type: choice, values: [0.6]}
+
+meanTransformer:  # first-round trial 20: learning rate 0.00028, best epoch 35; 139k parameters, 8.0x faster
+  optimizer.params.lr: {type: float, range: [3.8e-05, 9.6e-04], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.head_hidden_size: {type: choice, values: [8]}
+  model.params.num_heads: {type: choice, values: [4]}
+  model.params.num_layers: {type: choice, values: [1]}
+  model.params.dropout: {type: choice, values: [0.45]}
+
+LSTM:  # first-round trial 5: learning rate 0.00015, best epoch 18; 204k parameters, 2.9x faster
+  optimizer.params.lr: {type: float, range: [1.1e-05, 2.7e-04], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.hidden_size: {type: choice, values: [121]}
+  model.params.num_layers: {type: choice, values: [2]}
+  model.params.bidirectional: {type: choice, values: [false]}
+  model.params.dropout: {type: choice, values: [0.35]}
+
+meanLSTM:  # first-round trial 21: learning rate 0.00046, best epoch 53; 108k parameters, 1.5x faster
+  optimizer.params.lr: {type: float, range: [9.2e-05, 2.3e-03], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.hidden_size: {type: choice, values: [139]}
+  model.params.num_layers: {type: choice, values: [1]}
+  model.params.bidirectional: {type: choice, values: [false]}
+  model.params.dropout: {type: choice, values: [0.75]}
+
+BolT:  # first-round trial 15: learning rate 0.00069, best epoch 45; 117k parameters, 3.1x faster
+  optimizer.params.lr: {type: float, range: [1.2e-04, 3.0e-03], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+  model.params.num_layers: {type: choice, values: [2]}
+  model.params.num_heads: {type: choice, values: [12]}
+  model.params.window_size: {type: choice, values: [10]}
+  model.params.drop: {type: choice, values: [0.15]}
+  model.params.lambda_cons: {type: choice, values: [2.701]}
