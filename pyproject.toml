@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69", "setuptools-scm>=8", "wheel", "build"]
+requires = ["setuptools>=77", "setuptools-scm>=8", "wheel", "build"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ dynamic = ["version"]
 description = "Machine learning models for fMRI classification"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Pavel Popov" }]
 dependencies = [
   "torch>=2.1",
