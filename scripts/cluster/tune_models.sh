@@ -16,9 +16,9 @@
 #SBATCH --output=scripts/cluster/logs/%x_%A_%a.out
 #SBATCH -A psy53c17
 
-# Before the first run, split the UKB experiment set once into tuning.npz and remaining.npz;
-# tuning_subjects.csv and remaining_subjects.csv log who is in each:
-#   sbatch -p qTRD -A psy53c17 -c 2 --mem=48g -t 01:00:00 -D . -J ukb_subset \
+# Before the first run, split the UKB experiment set once: tuning.csv and remaining.csv list
+# each part's subjects, whose time series tune_model.py loads from the UKB files:
+#   sbatch -p qTRD -A psy53c17 -c 2 --mem=8g -t 00:10:00 -D . -J ukb_subset \
 #       -o scripts/cluster/logs/%x_%j.out --wrap \
 #       "/data/users2/ppopov1/miniconda/envs/ml4fmri/bin/python scripts/cluster/ukb_tuning_subset.py"
 
@@ -44,8 +44,8 @@ echo "Model: $MODEL" >&2
 # --set experiment.epochs=100 halves the time per fit
 python scripts/cluster/tune_model.py \
     --model "$MODEL" \
-    --tuning-data assets/tune/ukb_sexes/tuning.npz \
-    --cv-data assets/tune/ukb_sexes/remaining.npz \
+    --tuning-data assets/tune/ukb_sexes/tuning.csv \
+    --cv-data assets/tune/ukb_sexes/remaining.csv \
     --trials 32 \
     --halving 3 \
     --workers-per-gpu 1 \

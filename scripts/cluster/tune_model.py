@@ -5,12 +5,13 @@ Test tuning on one model, in two steps:
        subjects (--cv-data), to see whether tuning helps on subjects it never saw.
 
     python scripts/cluster/tune_model.py --model meanMLP \
-        --tuning-data assets/tune/ukb_sexes/tuning.npz --cv-data assets/tune/ukb_sexes/remaining.npz
+        --tuning-data assets/tune/ukb_sexes/tuning.csv --cv-data assets/tune/ukb_sexes/remaining.csv
 
 Inputs:
-    - data: .npz files with X, the time series (subjects, time points, regions), and y, the
-      labels, e.g. from ukb_tuning_subset.py; each model's inputs are built from X (z-scored
-      time series, or FNC);
+    - subjects: .csv files from ukb_tuning_subset.py, a row per subject with its rows in the UKB
+      files and its label; their time series come from --ukb's ukb_data_exp.npz, sorted by
+      all_row (the subjects' IDs); each model's inputs are built from them (z-scored time
+      series, or FNC);
     - search spaces: one per model, in tune_spaces.yaml beside this script.
 Best epochs are picked by validation cross-entropy, and tuning ranks settings by test
 cross-entropy: not by the model's own loss, whose extra terms (e.g. an L1 penalty) score better
@@ -20,11 +21,14 @@ Results, beside the data (e.g. in assets/tune/ukb_sexes/):
       --skip-tuning reads instead of tuning again;
     - remaining_cv/<tuned or default>/<model>/split_NN/: a run per fold of the --cv-data
       subjects (the folder is named after the file); compare the models with
-      Report.from_runs("assets/tune/ukb_sexes/remaining_cv/tuned", levels=["model"]).
+      Report.from_runs("assets/tune/ukb_sexes/remaining_cv/tuned", levels=["model"]);
+    - data.json in <model>/ and in remaining_cv/<settings>/<model>/: the subjects' file, their
+      source, their number and a SHA-256 of their time series and labels.
 scripts/cluster/tune_models.sh runs it on SLURM, one array task per model.
 """
 
 import argparse
+import hashlib
 import json
 import os
 
@@ -43,19 +47,25 @@ from ml4fmri.splits import make_splits
 from ml4fmri.tune import load_config, tune
 from ml4fmri.utils import nested
 
+UKB = "/data/users2/ppopov1/datasets/ukb_ica"  # the cluster's copy
+
 
 def main():
     args = parse_arguments()
     devices = [gpu for gpu in range(torch.cuda.device_count())
                for _ in range(args.workers_per_gpu)] or None  # None: in this process
     tuning_dir = os.path.join(os.path.dirname(args.tuning_data), args.model)
+    source = os.path.join(args.ukb, "ukb_data_exp.npz")
+    all_timeseries = np.load(source)["data"]  # read once: 7.2 GB as float64
 
     # 1. tune on the tuning data's folds, or read an earlier tuning's best settings
     if args.skip_tuning:
         with open(os.path.join(tuning_dir, "best.json")) as handle:
             best_params = json.load(handle)["best"]["params"]
     else:
-        experiment = make_experiment(args.model, args.tuning_data, args.folds, args.set)
+        timeseries, labels, ids = load_subjects(args.tuning_data, all_timeseries)
+        log_data(tuning_dir, args.tuning_data, source, timeseries, labels)
+        experiment = make_experiment(args.model, timeseries, labels, ids, args.folds, args.set)
         search_space = load_config(args.spaces)[args.model]
         tuning = tune(experiment, search_space, trials=args.trials, halving=args.halving or None,
                       select=("valid_ce", "min"), devices=devices,  # ranks by test_ce
@@ -65,11 +75,13 @@ def main():
 
     # 2. cross-validate the chosen settings (--cv-settings) on the other subjects
     if args.cv_data:
-        experiment = make_experiment(args.model, args.cv_data, args.folds, args.set)
-        cv_dir = os.path.splitext(args.cv_data)[0] + "_cv"  # e.g. remaining_cv for remaining.npz
+        timeseries, labels, ids = load_subjects(args.cv_data, all_timeseries)
+        experiment = make_experiment(args.model, timeseries, labels, ids, args.folds, args.set)
+        cv_dir = os.path.splitext(args.cv_data)[0] + "_cv"  # e.g. remaining_cv for remaining.csv
         params_by_settings = {"tuned": best_params, "default": {}}
         for settings in args.cv_settings:
             logdir = os.path.join(cv_dir, settings, args.model)
+            log_data(logdir, args.cv_data, source, timeseries, labels)
             params = {**params_by_settings[settings], "experiment.logdir": logdir}
             cv_experiment = experiment.replace(nested(params))
             results = cv_experiment.run(devices)
@@ -78,12 +90,28 @@ def main():
             print(f"{args.model}, {settings} settings, {len(tests)} folds:\n{scores}", flush=True)
 
 
-def make_experiment(model, data_path, folds, changes):
-    """Build one model's experiment on the cross-validation folds of an .npz file of X and y."""
-    data = np.load(data_path)
-    timeseries, labels = data["X"], data["y"]
+def load_subjects(subjects, all_timeseries):
+    """Load the time series and labels of a .csv's subjects, sorted by ID (all_row)."""
+    table = pd.read_csv(subjects).sort_values("all_row")
+    timeseries = all_timeseries[table.exp_row.to_numpy()].astype(np.float32)
+    return timeseries, table.label.to_numpy(), table.all_row.to_numpy()
+
+
+def log_data(folder, subjects, source, timeseries, labels):
+    """Write data.json: the subjects' file, their source and a checksum of what was loaded."""
+    checksum = hashlib.sha256(timeseries)
+    checksum.update(labels)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "data.json"), "w") as handle:
+        json.dump({"subjects": subjects, "source": source, "count": len(labels),
+                   "sha256": checksum.hexdigest()}, handle, indent=2)
+
+
+def make_experiment(model, timeseries, labels, ids, folds, changes):
+    """Build one model's experiment on the cross-validation folds of the given subjects."""
     inputs = make_inputs(timeseries, input_names(MODELS[model]))
-    dataset = ArrayDataset(make_splits(labels, n_folds=folds), **inputs, label=labels)
+    dataset = ArrayDataset(make_splits(labels, n_folds=folds), sample_ids=ids, **inputs,
+                           label=labels)
 
     # the package defaults, classification metrics and plain cross-entropy as "ce" (the loss
     # without a model's extra terms), which picks best epochs; then the changes (--set)
@@ -102,9 +130,11 @@ def parse_arguments():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, help="a model name, e.g. meanMLP")
     parser.add_argument("--tuning-data", required=True,
-                        help=".npz file with X and y to tune on; its folder gets the results")
-    parser.add_argument("--cv-data", help=".npz file with X and y of other subjects, to "
-                                          "cross-validate the tuned and the default settings on")
+                        help=".csv of subjects (ukb_tuning_subset.py) to tune on; its folder "
+                             "gets the results")
+    parser.add_argument("--cv-data", help=".csv of other subjects, to cross-validate the tuned "
+                                          "and the default settings on")
+    parser.add_argument("--ukb", default=UKB, help="folder of ukb_data_exp.npz, their time series")
     parser.add_argument("--cv-settings", nargs="+", choices=["tuned", "default"],
                         default=["tuned", "default"], help="the settings to cross-validate")
     parser.add_argument("--skip-tuning", action="store_true",

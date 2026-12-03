@@ -6,11 +6,11 @@ experiments can tell which subjects tuning saw:
 
     python scripts/cluster/ukb_tuning_subset.py --subjects 2000
 
-Writes two files per part to --out (default: assets/tune/ukb_<target>):
-    - <part>_subjects.csv: a row per subject: exp_row and all_row, its rows in
-      ukb_data_exp.npz and ukb_data_all.npz, with its sex, age and age bin;
-    - <part>.npz: X, their time series (subjects, 490 time points, 53 components) as float32,
-      y, the target labels from 0, and exp_rows, in the same order.
+Writes <part>.csv per part to --out (default: assets/tune/ukb_<target>), a row per subject,
+sorted by all_row, the subject's ID:
+    - exp_row and all_row: its rows in ukb_data_exp.npz and ukb_data_all.npz;
+    - sex, age, age_bin, and label: the target label from 0.
+tune_model.py loads the listed subjects' time series from ukb_data_exp.npz.
 The same seed draws the same subjects again.
 """
 
@@ -50,18 +50,14 @@ def main():
     )
     parts = {"tuning": np.sort(tuning_rows), "remaining": np.sort(remaining_rows)}
 
-    # log each part's subjects, then save their data
+    # log each part's subjects, sorted by their IDs
     os.makedirs(out, exist_ok=True)
-    timeseries = exp["data"].astype(np.float32)  # read once: 7.2 GB as float64
     for part, rows in parts.items():
         pd.DataFrame({
-            "exp_row": rows, "all_row": all_rows[rows],
-            "sex": sexes[rows], "age": ages[rows], "age_bin": age_bins[rows],
-        }).to_csv(os.path.join(out, f"{part}_subjects.csv"), index=False)
-        np.savez(os.path.join(out, f"{part}.npz"), X=timeseries[rows], y=labels[rows],
-                 exp_rows=rows)
-        print(f"{len(rows)} {part} subjects logged in {out}/{part}_subjects.csv, "
-              f"their data in {out}/{part}.npz")
+            "exp_row": rows, "all_row": all_rows[rows], "sex": sexes[rows], "age": ages[rows],
+            "age_bin": age_bins[rows], "label": labels[rows],
+        }).sort_values("all_row").to_csv(os.path.join(out, f"{part}.csv"), index=False)
+        print(f"{len(rows)} {part} subjects logged in {out}/{part}.csv")
 
 
 if __name__ == "__main__":
