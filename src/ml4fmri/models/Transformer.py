@@ -52,6 +52,7 @@ class Transformer(nn.Module):
                  num_heads: int = 4,
                  num_layers: int = 2,
                  dropout: float = 0.3,
+                 feedforward_size: int = 2048,
     ):
         """
         Initialize Transformer model.
@@ -62,6 +63,8 @@ class Transformer(nn.Module):
             num_heads (int, hyperparameter): Number of attention heads. Defaults to 4.
             num_layers (int, hyperparameter): Number of transformer encoder layers. Defaults to 2.
             dropout (float, hyperparameter): Dropout rate for classifier. Defaults to 0.3.
+            feedforward_size (int, hyperparameter): Width of each encoder layer's feed-forward
+                block. Defaults to 2048, PyTorch's default.
         """
 
         super().__init__()
@@ -69,7 +72,8 @@ class Transformer(nn.Module):
         hidden_size = head_hidden_size * num_heads
 
         encoder_layer = nn.TransformerEncoderLayer(
-            d_model=hidden_size, nhead=num_heads, batch_first=True
+            d_model=hidden_size, nhead=num_heads, dim_feedforward=feedforward_size,
+            batch_first=True,
         )
         self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
 
