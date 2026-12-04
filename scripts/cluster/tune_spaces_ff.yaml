@@ -1,0 +1,18 @@
+# Search spaces for a fourth tuning round: the encoder's feed-forward width (feedforward_size, fixed
+# at PyTorch's 2048 until now), searched with the Transformers' architecture and schedule.
+#   - architecture: the first round's ranges (tune_spaces.yaml), plus feedforward_size;
+#   - schedule: tune_spaces_schedule.yaml's ranges for warmup and min_factor, weight decay up to 1.
+# Run tune_model.py with --spaces <this file> --trials 32 --cv-settings tuned --set experiment.epochs=100.
+
+Transformer: &space  # model width: head_hidden_size * num_heads
+  model.params.head_hidden_size: {type: int, range: [4, 128], scale: log}
+  model.params.num_heads: {type: int, range: [1, 4]}
+  model.params.num_layers: {type: int, range: [1, 4]}
+  model.params.feedforward_size: {type: int, range: [16, 2048], scale: log}
+  model.params.dropout: {type: float, range: [0.1, 0.9], step: 0.05}
+  optimizer.params.lr: {type: float, range: [1.0e-5, 1.0e-2], scale: log}
+  optimizer.params.weight_decay: {type: float, range: [1.0e-5, 1.0], scale: log}
+  scheduler.params.warmup: {type: float, range: [0.0, 0.3], step: 0.05}
+  scheduler.params.min_factor: {type: float, range: [1.0e-3, 1.0], scale: log}
+
+meanTransformer: *space  # the same space
