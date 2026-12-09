@@ -142,7 +142,7 @@ class Experiment:
             raise TypeError(f"{self.model_cls.__name__} has no criterion: pass a loss, "
                             "or name one in loss.name")
 
-        # its optimizer (with Adam or AdamW, over the model's paper settings)
+        # its optimizer (with Adam or AdamW, over the model's OPTIMIZER settings)
         self.optimizer_cls, config.optimizer.name = resolve(
             name=config.optimizer.name, registry=vars(torch.optim), kind="optimizer",
             passed=optimizer,
@@ -159,6 +159,8 @@ class Experiment:
         )
         if self.schedule is not None:
             params = OmegaConf.to_container(config.scheduler.params)
+            if self.schedule is SCHEDULERS["cosine"]:  # over the model's own settings
+                params = {**getattr(self.model_cls, "SCHEDULER", {}), **params}
             config.scheduler.params = with_defaults(self.schedule, params, "scheduler")
 
         # what to score: the metrics experiment.metrics names, plus those passed in (which

@@ -17,14 +17,15 @@ loss:
 
 optimizer:
   name: AdamW            # a torch.optim class or one by dotted path, or passed in code
-  params: {}             # its arguments; with AdamW or Adam, over the model's paper settings
+  params: {}             # its arguments; with AdamW or Adam, over the model's OPTIMIZER
 
 scheduler:
   name: cosine           # the LR schedule: cosine, onecycle or a dotted path (or code); null: none
-  params: {}             # its arguments after (optimizer, total_steps), e.g. warmup: 0.1
+  params: {}             # its arguments after (optimizer, total_steps), e.g. warmup: 0.1;
+                         # with cosine, over the model's SCHEDULER
 
 experiment:
-  epochs: 200
+  epochs: 100
   batch_size: 64
   selection: [[valid_loss, min]]  # valid columns that pick best epochs; each is tested
   patience: null         # stop after this many epochs with no improvement in any selection; null or 0 never stops
