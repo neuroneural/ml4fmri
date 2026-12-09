@@ -67,6 +67,10 @@ from .utils import nested, run_jobs
 
 # progress lines through cvbench's own handler; importing ml4fmri leaves logging alone
 LOGGER = logging.getLogger("cvbench")
+
+# the slow models stop after this many epochs without improvement: on UK Biobank this kept
+# every best epoch of full runs, and cut Glacier's and DICE's time by half or more
+PATIENCE = {"Glacier": 20, "DICE": 20, "BolT": 20}
 if not LOGGER.handlers:
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("%(name)s %(levelname)s: %(message)s"))
@@ -247,6 +251,7 @@ def cvbench(
                 "metrics": ["classification"],
                 "predictions_csv": ["logits", "label"],
                 "seed": int(init_seed),
+                "patience": PATIENCE.get(name),
                 "logdir": out_dir and os.path.join(out_dir, "runs", name),
                 "keep_checkpoints": bool(save_checkpoints),
             },
