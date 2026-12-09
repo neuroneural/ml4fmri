@@ -53,6 +53,7 @@ class Transformer(nn.Module):
                  num_layers: int = 2,
                  dropout: float = 0.3,
                  feedforward_size: int = 2048,
+                 readout: str = "first",
     ):
         """
         Initialize Transformer model.
@@ -65,11 +66,16 @@ class Transformer(nn.Module):
             dropout (float, hyperparameter): Dropout rate for classifier. Defaults to 0.3.
             feedforward_size (int, hyperparameter): Width of each encoder layer's feed-forward
                 block. Defaults to 2048, PyTorch's default.
+            readout (str, hyperparameter): What the classifier reads: "first", the output at the
+                first time point (the meanMLP paper's), or "cls", the output at a learned token
+                placed before it. Defaults to "first".
         """
 
         super().__init__()
 
         hidden_size = head_hidden_size * num_heads
+        if readout not in ("first", "cls"):
+            raise ValueError(f"readout must be 'first' or 'cls', got {readout!r}")
 
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=hidden_size, nhead=num_heads, dim_feedforward=feedforward_size,
@@ -79,6 +85,7 @@ class Transformer(nn.Module):
 
         self.input_embed = nn.Linear(input_size, hidden_size)
         self.pos_encoder = PositionalEncoding(hidden_size)
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, hidden_size)) if readout == "cls" else None
 
         self.clf = nn.Sequential(
             nn.Dropout(p=dropout), nn.Linear(hidden_size, output_size)
@@ -86,10 +93,13 @@ class Transformer(nn.Module):
 
     def forward(self, timeseries):
         input_embed = self.input_embed(timeseries)
+        if self.cls_token is not None:  # the token takes the first position
+            token = self.cls_token.expand(len(input_embed), -1, -1)
+            input_embed = torch.cat([token, input_embed], dim=1)
         input_embed = self.pos_encoder(input_embed)
 
         tf_output = self.transformer(input_embed)
-        tf_output = tf_output[:, 0, :]
+        tf_output = tf_output[:, 0, :]  # the token's output, or the first time point's
 
         logits = self.clf(tf_output)
 
