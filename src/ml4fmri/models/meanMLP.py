@@ -3,8 +3,10 @@ meanMLP: an MLP applied at every time point, with the logits averaged over time.
 
 It is also the template for model modules, which hold:
     - BIB: the paper's BibTeX
-    - OPTIMIZER: the paper's Adam settings, used under AdamW (the default) or Adam
-    - __init__(input_size, output_size, **hyperparameters), defaults from the paper
+    - OPTIMIZER: Adam settings, used under AdamW (the default) or Adam; SCHEDULER: warmup and
+      min_factor of the cosine schedule (the default), for a model that needs its own
+    - __init__(input_size, output_size, **hyperparameters), defaults tuned on UK Biobank where
+      tuning helped (ml4fmri 2.0), else the paper's
     - forward(timeseries and/or fnc) -> {"logits": ..., plus what the loss needs}: argument
       names are batch fields (see ml4fmri.data), and the returned keys join the batch
     - criterion(...) -> the loss to backpropagate, one tensor, with arguments named like
@@ -41,14 +43,17 @@ class meanMLP(nn.Module):
     https://doi.org/10.1016/j.neuroimage.2024.120909
     """
 
-    OPTIMIZER = {"lr": 0.005}
+    # tuned on UK Biobank sex classification for ml4fmri 2.0; 1.x defaults: hidden_size 160,
+    # dropout 0.49, lr 0.005
+    OPTIMIZER = {"lr": 0.002089, "weight_decay": 0.0008554}
+    SCHEDULER = {"warmup": 0.05, "min_factor": 0.008013}
 
     def __init__(
             self,
             input_size: int,
             output_size: int,
-            hidden_size: int = 160,
-            dropout: float = 0.49,
+            hidden_size: int = 210,
+            dropout: float = 0.25,
             num_layers: int = 0,
     ):
         """

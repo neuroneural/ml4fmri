@@ -35,28 +35,31 @@ class meanTransformer(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    OPTIMIZER = {"lr": 0.002}
+    # tuned on UK Biobank sex classification for ml4fmri 2.0; 1.x defaults: head_hidden_size 20,
+    # num_heads 4, num_layers 2, dropout 0.3, feedforward_size 2048, lr 0.002
+    OPTIMIZER = {"lr": 0.004393, "weight_decay": 0.1163}
+    SCHEDULER = {"warmup": 0.1, "min_factor": 0.01077}
 
     def __init__(self,
                  input_size: int,
                  output_size: int,
-                 head_hidden_size: int = 20,
-                 num_heads: int = 4,
-                 num_layers: int = 2,
-                 dropout: float = 0.3,
-                 feedforward_size: int = 2048,
+                 head_hidden_size: int = 6,
+                 num_heads: int = 3,
+                 num_layers: int = 1,
+                 dropout: float = 0.2,
+                 feedforward_size: int = 204,
     ):
         """
         Initialize meanTransformer model.
         Args:
             input_size (int): Size of the vector at each time step in the input time series.
             output_size (int): Number of classes for classification.
-            head_hidden_size (int, hyperparameter): Size of each attention head. Defaults to 20.
-            num_heads (int, hyperparameter): Number of attention heads. Defaults to 4.
-            num_layers (int, hyperparameter): Number of transformer encoder layers. Defaults to 2.
-            dropout (float, hyperparameter): Dropout rate for classifier. Defaults to 0.3.
+            head_hidden_size (int, hyperparameter): Size of each attention head. Defaults to 6.
+            num_heads (int, hyperparameter): Number of attention heads. Defaults to 3.
+            num_layers (int, hyperparameter): Number of transformer encoder layers. Defaults to 1.
+            dropout (float, hyperparameter): Dropout rate for classifier. Defaults to 0.2.
             feedforward_size (int, hyperparameter): Width of each encoder layer's feed-forward
-                block. Defaults to 2048, PyTorch's default.
+                block. Defaults to 204 (PyTorch's own default: 2048).
         """
 
         super().__init__()

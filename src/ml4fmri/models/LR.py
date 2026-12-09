@@ -43,11 +43,11 @@ class LR:
     def __init__(self, input_size: int, output_size: int, scale: bool = True, **kwargs):
         """
         Standardize each feature on the training set (scale), then fit sklearn's
-        LogisticRegression with kwargs, e.g. C=0.1 or class_weight="balanced" (max_iter
-        defaults to 1000 here).
+        LogisticRegression with kwargs over these defaults: max_iter=1000, and C=0.01429 with
+        class_weight="balanced", tuned on UK Biobank sex classification (ml4fmri 2.0).
         """
         steps = [StandardScaler()] if scale else []
-        self.model = make_pipeline(*steps, LogisticRegression(**{"max_iter": 1000, **kwargs}))
+        self.model = make_pipeline(*steps, LogisticRegression(**{"max_iter": 1000, "C": 0.01429, "class_weight": "balanced", **kwargs}))
         self.tril = np.tril_indices(input_size, k=-1)
 
     def fit(self, fnc, label):

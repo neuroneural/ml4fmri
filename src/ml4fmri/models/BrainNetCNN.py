@@ -38,7 +38,10 @@ class BrainNetCNN(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    OPTIMIZER = {"lr": 1e-4, "weight_decay": 1e-4}
+    # tuned on UK Biobank sex classification for ml4fmri 2.0; 1.x defaults: lr and weight
+    # decay 1e-4
+    OPTIMIZER = {"lr": 0.0004743, "weight_decay": 0.09549}
+    SCHEDULER = {"warmup": 0.0, "min_factor": 0.004159}
     def __init__(self,
                  input_size: int,
                  output_size: int

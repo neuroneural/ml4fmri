@@ -37,14 +37,17 @@ class BNT(nn.Module):
     Original implementation: https://github.com/Wayfear/BrainNetworkTransformer
     """
 
-    OPTIMIZER = {"lr": 1e-4, "weight_decay": 1e-4}
+    # tuned on UK Biobank sex classification for ml4fmri 2.0; 1.x defaults: pooled_nodes 100,
+    # hidden_size 1024, n_heads 4, lr and weight decay 1e-4
+    OPTIMIZER = {"lr": 1.6e-05, "weight_decay": 1.781e-05}
+    SCHEDULER = {"warmup": 0.05, "min_factor": 0.002135}
     def __init__(
         self,
         input_size,
         output_size,
-        pooled_nodes=100,
-        hidden_size=1024,
-        n_heads=4,
+        pooled_nodes=7,
+        hidden_size=569,
+        n_heads=2,
         pos_encoding="none",
         pos_embed_dim=360,
         orthogonal=True,

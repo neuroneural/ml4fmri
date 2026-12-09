@@ -44,24 +44,27 @@ class BolT(nn.Module):
     Output: logits [batch_size, n_classes], cls tokens [batch_size, windows, dim].
     """
 
-    OPTIMIZER = {"lr": 2e-4}  # the paper also used OneCycleLR (2e-5 to 4e-4)
+    # tuned on UK Biobank sex classification for ml4fmri 2.0; 1.x defaults: num_layers 4,
+    # num_heads 36, window_size 20, drop 0.1, lambda_cons 1, lr 2e-4
+    OPTIMIZER = {"lr": 0.0001893, "weight_decay": 0.2803}
+    SCHEDULER = {"warmup": 0.2, "min_factor": 0.9473}
 
     def __init__(
         self,
         input_size,
         output_size,
-        num_layers=4,
-        num_heads=36,
+        num_layers=2,
+        num_heads=12,
         head_dim=20,
-        window_size=20,
+        window_size=10,
         shift_coeff=2.0 / 5.0,
         fringe_coeff=2,
         focal_rule="expand",
         mlp_ratio=1.0,
         attention_bias=True,
-        drop=0.1,
+        drop=0.15,
         attn_drop=0.1,
-        lambda_cons=1.0,
+        lambda_cons=2.701,
     ):
         """
         Initialize BolT model.

@@ -54,16 +54,19 @@ class meanLSTM(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    OPTIMIZER = {"lr": 4e-5}
+    # tuned on UK Biobank sex classification for ml4fmri 2.0; 1.x defaults: hidden_size 210,
+    # dropout 0.5, lr 4e-5
+    OPTIMIZER = {"lr": 0.0003803, "weight_decay": 0.2638}
+    SCHEDULER = {"warmup": 0.05, "min_factor": 0.2351}
 
     def __init__(
             self,
             input_size: int,
             output_size: int,
-            hidden_size: int = 210,
+            hidden_size: int = 255,
             num_layers: int = 1,
             bidirectional: bool = True,
-            dropout: float = 0.5,
+            dropout: float = 0.25,
     ):
         """
         Initialize meanLSTM model.
@@ -72,10 +75,10 @@ class meanLSTM(nn.Module):
                 Common to all models, for FNC models it is the number of nodes (width or length) in the FNC matrix.
             output_size (int): Number of classes for classification. \
                 Common to all models.
-            hidden_size (int, hyperparameter): LSTM hidden size. Defaults to 210.
+            hidden_size (int, hyperparameter): LSTM hidden size. Defaults to 255.
             num_layers (int, hyperparameter): Number of LSTM layers. Defaults to 1.
             bidirectional (bool, hyperparameter): Whether to use a bidirectional LSTM. Defaults to True.
-            dropout (float, hyperparameter): Dropout rate for classifier. Defaults to 0.5.
+            dropout (float, hyperparameter): Dropout rate for classifier. Defaults to 0.25.
         """
         super().__init__()
 

@@ -43,7 +43,10 @@ class MILC(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    OPTIMIZER = {"lr": 2e-4, "eps": 1e-5}
+    # tuned on UK Biobank sex classification for ml4fmri 2.0; 1.x defaults: lstm_hidden_size 100,
+    # reg_param 1e-5, lr 2e-4
+    OPTIMIZER = {"lr": 0.0006765, "eps": 1e-5, "weight_decay": 0.01741}
+    SCHEDULER = {"warmup": 0.25, "min_factor": 0.04805}
 
     def __init__(
         self,
@@ -52,13 +55,13 @@ class MILC(nn.Module):
         window_size: int = 20,
         window_shift: int = 10,
         lstm_input_size: int = 256,
-        lstm_hidden_size: int = 100,
+        lstm_hidden_size: int = 119,
         lstm_layers: int = 1,
-        reg_param: float = 1e-5,
+        reg_param: float = 0.0005607,
     ):
         """
         Initialize MILC; lstm_hidden_size is its LSTM's size in each of its two directions,
-        so the LSTM outputs twice that (the default 100 gives the original 200).
+        so the LSTM outputs twice that (100 gives the original 200).
         """
         super().__init__()
 

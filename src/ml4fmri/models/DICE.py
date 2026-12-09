@@ -38,7 +38,10 @@ class DICE(nn.Module):
     Output: [batch_size, n_classes]
     """
 
-    OPTIMIZER = {"lr": 2e-4}  # the paper also used ReduceLROnPlateau (patience 4, factor 0.5)
+    # tuned on UK Biobank sex classification for ml4fmri 2.0; 1.x defaults: a bidirectional
+    # LSTM of 50, clf_hidden_size 64, att_head_size 48, att_dropout 0, reg_param 1e-6, lr 2e-4
+    OPTIMIZER = {"lr": 4.123e-05, "weight_decay": 0.01503}
+    SCHEDULER = {"warmup": 0.25, "min_factor": 0.1444}
     # DDP option: some parameters get no gradient (only the attention's weights are used,
     # not its outputs), so DDP must not wait for them
     DDP = {"find_unused_parameters": True}
@@ -47,15 +50,15 @@ class DICE(nn.Module):
         self,
         input_size: int,
         output_size: int,
-        lstm_hidden_size: int = 50,
+        lstm_hidden_size: int = 48,
         lstm_num_layers: int = 1,
-        lstm_bidirectional: bool = True,
-        clf_hidden_size: int = 64,
+        lstm_bidirectional: bool = False,
+        clf_hidden_size: int = 121,
         clf_num_layers: int = 0,
         att_heads: int = 1,
-        att_head_size: int = 48,
-        att_dropout: float = 0.0,
-        reg_param: float = 1e-6,
+        att_head_size: int = 37,
+        att_dropout: float = 0.7,
+        reg_param: float = 1.867e-06,
     ):
         super().__init__()
 
