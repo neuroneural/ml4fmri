@@ -43,8 +43,8 @@ The dataset is passed in code. Every other input comes in code or by name in the
   - `model=`: a class, or `model.name` and `model.params`; each run builds a fresh model.
 - Optional, otherwise derived from the model, the dataset and `config.yaml`:
   - `loss=`: a function of outputs and batch fields, or a class of such losses built per run, or `loss.name`, e.g. `balanced_cross_entropy`, or `cross_entropy` with `loss.params.weight` ([losses.py](../src/ml4fmri/losses.py)); default: the model's `criterion`;
-  - `optimizer=`: a class, or `optimizer.name`; default: AdamW over the model's paper settings;
-  - `scheduler=`: a function `(optimizer, total_steps, **params)` returning an LR scheduler stepped every batch, or `scheduler.name`; default: cosine;
+  - `optimizer=`: a class, or `optimizer.name`; default: AdamW over the model's `OPTIMIZER` settings;
+  - `scheduler=`: a function `(optimizer, total_steps, **params)` returning an LR scheduler stepped every batch, or `scheduler.name`; default: cosine, over the model's `SCHEDULER` settings (warmup, min_factor);
   - `metrics=`: `{name: Metric}`, besides the `experiment.metrics` names.
 
 The dataset's and the model's `metrics` join them, e.g. a model's loss terms. A name used twice raises an error, or only a warning when both metrics use the same functions.
